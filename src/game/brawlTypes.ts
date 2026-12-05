@@ -167,11 +167,13 @@ export interface Actor {
   telegraphDuration: number;
   telegraphAngle: number;
   telegraphKind: 'none' | 'shot' | 'charge' | 'boss_fan';
-  // Movement animation
+  // Movement animation & Brawl Stars regen
   stridePhase: number;
   squashX: number;
   squashY: number;
   inBush: boolean;
+  timeSinceCombat: number;
+  regenTickAccum: number;
 }
 
 export interface SoccerBall {
@@ -193,6 +195,8 @@ export interface Projectile {
   ownerId: string;
   x: number;
   y: number;
+  prevX: number;
+  prevY: number;
   vx: number;
   vy: number;
   radius: number;
@@ -241,12 +245,27 @@ export interface InputState {
   down: boolean;
   left: boolean;
   right: boolean;
+  // Analog joystick vector in [-1, 1] (used by iPad/mobile & on-screen Move Stick)
+  moveAxisX: number;
+  moveAxisY: number;
+  // Pointer world aim (used by desktop mouse)
   mouseWorldX: number;
   mouseWorldY: number;
+  // Touch aim joystick state (Brawl Stars drag-to-aim right sticks)
+  usePointerAim: boolean;
+  aimStickActive: boolean;
+  aimStickAngle: number;
+  aimStickIsSuper: boolean;
+  aimStickCanceled: boolean;
+  // Edge-triggered one-shot actions
   fireJustPressed: boolean;
   superJustPressed: boolean;
+  autoFireJustPressed: boolean;
+  autoSuperJustPressed: boolean;
   fireBufferTimer: number;
   superBufferTimer: number;
+  autoFireBufferTimer: number;
+  autoSuperBufferTimer: number;
 }
 
 export interface SoundEvent {
@@ -298,6 +317,7 @@ export interface BrawlHudSnapshot {
 
 export interface BrawlWorld {
   mode: BrawlGameMode;
+  playerNum: number;
   width: number;
   height: number;
   goalTop: number;

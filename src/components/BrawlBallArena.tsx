@@ -38,7 +38,6 @@ import {
   MATH_CHECKPOINT_INTERVAL,
   MATH_FIRST_CHECKPOINT,
   MathTriggerReason,
-  PASSIVE_SUPER_CAP,
 } from '../game/brawlTypes';
 import {
   BRAWL_MODE_RULES,
@@ -53,6 +52,7 @@ import {
   pickSyllabusGuidedQuestion,
 } from '../utils/syllabusEngine';
 import { playTone } from '../utils/sound';
+import { BrawlTouchControls } from './BrawlTouchControls';
 import { MathPowerUpModal } from './MathPowerUpModal';
 
 interface BrawlBallArenaProps {
@@ -141,6 +141,17 @@ export function BrawlBallArena({
   const [activeMathReason, setActiveMathReason] = useState<MathTriggerReason>('star_drop');
   const activeMathReasonRef = useRef<MathTriggerReason>('star_drop');
   const lastMathIdRef = useRef<string | null>(null);
+  const recentMathIdsRef = useRef<string[]>(
+    (() => {
+      try {
+        const raw = sessionStorage.getItem('striker_recent_math_ids');
+        const parsed = raw ? JSON.parse(raw) : [];
+        return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+      } catch {
+        return [];
+      }
+    })()
+  );
   const matchEndReportedRef = useRef(false);
   const carriedMathTimerRef = useRef<number>(MATH_FIRST_CHECKPOINT);
 
@@ -148,7 +159,7 @@ export function BrawlBallArena({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const mountRef = useRef<HTMLDivElement | null>(null);
   const worldRef = useRef<BrawlWorld>(
-    createBrawlWorld('striker', playerName, autostart ? 'playing' : 'title', 'brawl_ball')
+    createBrawlWorld('striker', playerName, autostart ? 'playing' : 'title', 'brawl_ball', undefined, playerNum)
   );
   const inputRef = useRef<InputState>(createEmptyInput());
   const soundRef = useRef(soundEnabled);
@@ -157,6 +168,7 @@ export function BrawlBallArena({
   const solvedRef = useRef(solvedIds);
   const coachTrackRef = useRef<CoachDifficultyTrack>(coachTrack);
   const playerNameRef = useRef(playerName);
+  const playerNumRef = useRef(playerNum);
   const brawlerRef = useRef<BrawlerId>(selectedBrawler);
   const modeRef = useRef<BrawlGameMode>(selectedMode);
   const onMatchGoalBonusRef = useRef(onMatchGoalBonus);
@@ -180,6 +192,10 @@ export function BrawlBallArena({
     playerNameRef.current = playerName;
   }, [playerName]);
   useEffect(() => {
+    playerNumRef.current = playerNum;
+    worldRef.current.playerNum = playerNum;
+  }, [playerNum]);
+  useEffect(() => {
     brawlerRef.current = selectedBrawler;
   }, [selectedBrawler]);
   useEffect(() => {
@@ -201,10 +217,29 @@ export function BrawlBallArena({
     inp.down = false;
     inp.left = false;
     inp.right = false;
+    inp.moveAxisX = 0;
+    inp.moveAxisY = 0;
+    inp.aimStickActive = false;
+    inp.aimStickCanceled = false;
     inp.fireJustPressed = false;
     inp.superJustPressed = false;
+    inp.autoFireJustPressed = false;
+    inp.autoSuperJustPressed = false;
     inp.fireBufferTimer = 0;
     inp.superBufferTimer = 0;
+    inp.autoFireBufferTimer = 0;
+    inp.autoSuperBufferTimer = 0;
+  }, []);
+
+  const recordRecentMathId = useCallback((id: string) => {
+    lastMathIdRef.current = id;
+    const next = [id, ...recentMathIdsRef.current.filter((x) => x !== id)].slice(0, 30);
+    recentMathIdsRef.current = next;
+    try {
+      sessionStorage.setItem('striker_recent_math_ids', JSON.stringify(next));
+    } catch {
+      // Ignore storage errors
+    }
   }, []);
 
   const preserveMathTimer = useCallback(() => {
@@ -224,7 +259,8 @@ export function BrawlBallArena({
         playerNameRef.current,
         'playing',
         mId,
-        carriedMathTimerRef.current
+        carriedMathTimerRef.current,
+        playerNumRef.current
       );
       worldRef.current = fresh;
       matchEndReportedRef.current = false;
@@ -242,7 +278,14 @@ export function BrawlBallArena({
 
   const openTitleScreen = useCallback(() => {
     preserveMathTimer();
-    const demo = createBrawlWorld(brawlerRef.current, playerNameRef.current, 'title', modeRef.current);
+    const demo = createBrawlWorld(
+      brawlerRef.current,
+      playerNameRef.current,
+      'title',
+      modeRef.current,
+      undefined,
+      playerNumRef.current
+    );
     worldRef.current = demo;
     matchEndReportedRef.current = false;
     clearInputs();
@@ -289,15 +332,17 @@ export function BrawlBallArena({
         coachTrackRef.current,
         missedRef.current,
         solvedRef.current,
-        lastMathIdRef.current
+        lastMathIdRef.current,
+        Math.random,
+        recentMathIdsRef.current
       );
-      lastMathIdRef.current = q.id;
+      recordRecentMathId(q.id);
       activeMathReasonRef.current = reason;
       setActiveMathReason(reason);
       setActiveMathQ(q);
       setHud(extractHudSnapshot(w));
     },
-    [clearInputs, syncBodyState]
+    [clearInputs, recordRecentMathId, syncBodyState]
   );
 
   const handleMathResume = useCallback(
@@ -321,7 +366,14 @@ export function BrawlBallArena({
     setSelectedBrawler(id);
     brawlerRef.current = id;
     if (worldRef.current.phase === 'title') {
-      worldRef.current = createBrawlWorld(id, playerNameRef.current, 'title', modeRef.current);
+      worldRef.current = createBrawlWorld(
+        id,
+        playerNameRef.current,
+        'title',
+        modeRef.current,
+        undefined,
+        playerNumRef.current
+      );
     }
   };
 
@@ -329,7 +381,14 @@ export function BrawlBallArena({
     setSelectedMode(mode);
     modeRef.current = mode;
     if (worldRef.current.phase === 'title') {
-      const demo = createBrawlWorld(brawlerRef.current, playerNameRef.current, 'title', mode);
+      const demo = createBrawlWorld(
+        brawlerRef.current,
+        playerNameRef.current,
+        'title',
+        mode,
+        undefined,
+        playerNumRef.current
+      );
       worldRef.current = demo;
       setHud(extractHudSnapshot(demo));
     }
@@ -402,9 +461,11 @@ export function BrawlBallArena({
           coachTrackRef.current,
           missedRef.current,
           solvedRef.current,
-          lastMathIdRef.current
+          lastMathIdRef.current,
+          Math.random,
+          recentMathIdsRef.current
         );
-        lastMathIdRef.current = q.id;
+        recordRecentMathId(q.id);
         activeMathReasonRef.current = reason;
         setActiveMathReason(reason);
         setActiveMathQ(q);
@@ -485,6 +546,9 @@ export function BrawlBallArena({
       if (e.code === 'KeyJ' && !e.repeat) {
         inp.fireJustPressed = true;
       }
+      if (e.code === 'KeyF' && !e.repeat) {
+        inp.autoFireJustPressed = true;
+      }
     };
 
     const onKeyUp = (e: KeyboardEvent) => {
@@ -520,9 +584,10 @@ export function BrawlBallArena({
       window.removeEventListener('blur', onBlur);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [clearInputs, onToggleSound, startNewMatch, syncBodyState, togglePause, triggerMathPowerUp]);
+  }, [clearInputs, onToggleSound, recordRecentMathId, startNewMatch, syncBodyState, togglePause, triggerMathPowerUp]);
 
   const handleCanvasPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (e.pointerType !== 'mouse') return;
     const canvas = canvasRef.current;
     if (!canvas) return;
     const pt = screenToWorldPoint(
@@ -534,10 +599,13 @@ export function BrawlBallArena({
     );
     inputRef.current.mouseWorldX = pt.x;
     inputRef.current.mouseWorldY = pt.y;
+    inputRef.current.usePointerAim = true;
   };
 
   const handleCanvasPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (worldRef.current.phase !== 'playing') return;
+    // Touch controls handle left-side movement and right-side Brawl Stars dual sticks cleanly
+    if (e.pointerType !== 'mouse') return;
     handleCanvasPointerMove(e);
     if (e.button === 2) {
       inputRef.current.superJustPressed = true;
@@ -547,8 +615,6 @@ export function BrawlBallArena({
   };
 
   const superReady = hud.superCharge >= 100;
-  const superCircumference = 2 * Math.PI * 24;
-  const superDashOffset = superCircumference * (1 - hud.superCharge / 100);
   const unlockedRule = newlyUnlockedMode
     ? BRAWL_MODE_RULES.find((r) => r.id === newlyUnlockedMode)
     : null;
@@ -951,32 +1017,64 @@ export function BrawlBallArena({
         <div className="pointer-events-none absolute inset-0 z-20 flex flex-col justify-between p-4 sm:p-5">
           {/* Top Row: Mode Objective + Mode Scoreboard + Top-Right Utility Controls */}
           <div className="relative flex items-start justify-between">
-            {/* Top-Left Mode Objective Indicator */}
-            <div className="hidden sm:block">
-              <p
-                className="font-display text-sm font-bold tracking-wider text-slate-200"
-                style={{ textShadow: '0 2px 4px #000' }}
-              >
-                {hud.mode === 'brawl_ball'
-                  ? 'BRAWL BALL · FIRST TO 2 GOALS'
-                  : hud.mode === 'gem_grab'
-                    ? `GEM GRAB · HOLD ${GEMS_TO_WIN} GEMS FOR 15s`
-                    : hud.mode === 'bounty'
-                      ? 'BOUNTY · FIRST TO 20★ STARS'
-                      : hud.mode === 'showdown'
-                        ? `SOLO SHOWDOWN · ⚡${hud.playerCubes} POWER CUBES`
-                        : hud.mode === 'heist'
-                          ? 'HEIST · CRACK THE ENEMY SAFE'
-                          : `BOSS FIGHT · PHASE ${hud.bossPhase} / 3`}
-              </p>
-              {hud.hypercharged && (
+            {/* Top-Left Mode Objective + Compact HP & 3-Ammo Vitality (keeps bottom-left 100% open for Move Joystick) */}
+            <div className="flex flex-col gap-1.5">
+              <div className="hidden sm:block">
                 <p
-                  className="font-display text-sm font-bold tracking-wider text-purple-300"
+                  className="font-display text-sm font-bold tracking-wider text-slate-200"
                   style={{ textShadow: '0 2px 4px #000' }}
                 >
-                  AMC 8 HYPERCHARGE ACTIVE
+                  {hud.mode === 'brawl_ball'
+                    ? 'BRAWL BALL · FIRST TO 2 GOALS'
+                    : hud.mode === 'gem_grab'
+                      ? `GEM GRAB · HOLD ${GEMS_TO_WIN} GEMS FOR 15s`
+                      : hud.mode === 'bounty'
+                        ? 'BOUNTY · FIRST TO 20★ STARS'
+                        : hud.mode === 'showdown'
+                          ? `SOLO SHOWDOWN · ⚡${hud.playerCubes} POWER CUBES`
+                          : hud.mode === 'heist'
+                            ? 'HEIST · CRACK THE ENEMY SAFE'
+                            : `BOSS FIGHT · PHASE ${hud.bossPhase} / 3`}
                 </p>
-              )}
+                {hud.hypercharged && (
+                  <p
+                    className="font-display text-sm font-bold tracking-wider text-purple-300"
+                    style={{ textShadow: '0 2px 4px #000' }}
+                  >
+                    AMC 8 HYPERCHARGE ACTIVE
+                  </p>
+                )}
+              </div>
+
+              <div className="rounded-xl border-2 border-[#090D12] bg-[#0E1822]/90 px-3 py-1.5 shadow-lg">
+                <div className="flex items-baseline justify-between gap-3">
+                  <span className="font-mono text-[11px] font-bold text-sky-300">
+                    #{playerNum} HP
+                  </span>
+                  <span className="font-mono text-xs font-bold text-emerald-400 tabular-nums">
+                    {hud.playerAlive ? `${hud.hp} / ${hud.maxHp}` : `KO · ${hud.respawnSeconds}s`}
+                  </span>
+                </div>
+                <div className="mt-1 h-2 w-32 overflow-hidden rounded-full bg-slate-900">
+                  <div
+                    className="h-full bg-emerald-400 transition-[width] duration-75"
+                    style={{ width: `${Math.round((hud.hp / Math.max(1, hud.maxHp)) * 100)}%` }}
+                  />
+                </div>
+                <div className="mt-1 flex items-center gap-1">
+                  {[0, 1, 2].map((slot) => {
+                    const fill = Math.max(0, Math.min(1, hud.ammo - slot));
+                    return (
+                      <div key={slot} className="h-1.5 w-10 overflow-hidden rounded-sm bg-slate-900">
+                        <div
+                          className={`h-full ${fill >= 1 ? 'bg-amber-400' : 'bg-slate-500'}`}
+                          style={{ width: `${Math.round(fill * 100)}%` }}
+                        />
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
             </div>
 
             {/* Top-Center Mode-Aware Scoreboard */}
@@ -1215,102 +1313,25 @@ export function BrawlBallArena({
             </div>
           )}
 
-          {/* Bottom Row: Brawler Vitality + Circular Brawl SUPER Gauge */}
-          <div className="flex items-end justify-between gap-4">
-            <div className="flex items-center gap-3 rounded-xl border-2 border-[#090D12] bg-[#0E1822]/92 px-3.5 py-2.5">
-              <div>
-                <div className="flex items-baseline justify-between gap-4">
-                  <span className="font-display text-xs font-bold tracking-wider text-slate-400">
-                    HP
-                  </span>
-                  <span className="font-mono text-sm font-bold text-emerald-400 tabular-nums">
-                    {hud.playerAlive ? `${hud.hp} / ${hud.maxHp}` : `KO · ${hud.respawnSeconds}s`}
-                  </span>
-                </div>
-                <div className="mt-1 h-2.5 w-36 overflow-hidden rounded-full bg-slate-900">
-                  <div
-                    className="h-full bg-emerald-400"
-                    style={{ width: `${Math.round((hud.hp / Math.max(1, hud.maxHp)) * 100)}%` }}
-                  />
-                </div>
-                <div className="mt-1.5 flex items-center gap-1.5">
-                  {[0, 1, 2].map((slot) => {
-                    const fill = Math.max(0, Math.min(1, hud.ammo - slot));
-                    return (
-                      <div key={slot} className="h-2 w-11 overflow-hidden rounded-sm bg-slate-900">
-                        <div
-                          className={`h-full ${fill >= 1 ? 'bg-amber-400' : 'bg-slate-500'}`}
-                          style={{ width: `${Math.round(fill * 100)}%` }}
-                        />
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            </div>
-
+          {/* Bottom Center Ball Prompt (sticks live cleanly on bottom-left & bottom-right) */}
+          <div className="flex items-end justify-center pb-2">
             {hud.hasBall && (
-              <div className="hidden rounded-lg border border-amber-400/50 bg-[#0E1822]/90 px-4 py-1.5 font-display text-base font-bold tracking-wider text-amber-300 sm:block">
+              <div className="rounded-lg border border-amber-400/60 bg-[#0E1822]/90 px-4 py-1.5 font-display text-sm font-bold tracking-wider text-amber-300 shadow-lg sm:text-base">
                 {superReady
-                  ? 'BALL + SUPER READY · PRESS SPACE FOR GOLDEN SUPER SHOT'
-                  : 'SHOOT INTO GOAL TO TRIGGER AMC 8 GOAL SHOT CHALLENGE'}
+                  ? 'BALL + SUPER READY · TAP GOLD SUPER TO BLAST!'
+                  : 'TAP KICK TO SHOOT AT RED GOAL · AMC 8 GOAL SHOT!'}
               </div>
             )}
-
-            <button
-              type="button"
-              tabIndex={-1}
-              onClick={(e) => {
-                e.currentTarget.blur();
-                if (superReady) {
-                  inputRef.current.superJustPressed = true;
-                } else {
-                  triggerMathPowerUp('manual_super');
-                }
-              }}
-              aria-label={
-                superReady
-                  ? 'Trigger Super ability [Space]'
-                  : hud.superCharge >= PASSIVE_SUPER_CAP
-                    ? 'Super capped at 75% — press Q to solve AMC 8 and unlock 100%'
-                    : `Super charging ${hud.superCharge}% — press Q to solve AMC 8`
-              }
-              className={`pointer-events-auto relative flex h-16 w-16 items-center justify-center rounded-full border-2 bg-[#0E1822]/95 shadow-lg ${
-                superReady
-                  ? 'border-amber-300 cursor-pointer'
-                  : hud.superCharge >= PASSIVE_SUPER_CAP
-                    ? 'border-sky-400 cursor-pointer'
-                    : 'border-slate-700 cursor-pointer'
-              }`}
-            >
-              <svg className="h-14 w-14 -rotate-90" viewBox="0 0 56 56">
-                <circle cx="28" cy="28" r="24" fill="none" stroke="#1E293B" strokeWidth="5" />
-                <circle
-                  cx="28"
-                  cy="28"
-                  r="24"
-                  fill="none"
-                  stroke={superReady ? '#FACC15' : '#38BDF8'}
-                  strokeWidth="5"
-                  strokeDasharray={superCircumference}
-                  strokeDashoffset={superDashOffset}
-                  strokeLinecap="round"
-                />
-              </svg>
-              <div className="absolute inset-0 flex flex-col items-center justify-center">
-                <span
-                  className={`font-display text-xs font-bold leading-none ${
-                    superReady ? 'text-amber-300' : 'text-slate-200'
-                  }`}
-                >
-                  {superReady ? 'SUPER' : `${hud.superCharge}%`}
-                </span>
-                <span className="mt-0.5 font-mono text-[9px] text-amber-300">
-                  {superReady ? 'SPACE' : hud.superCharge >= PASSIVE_SUPER_CAP ? 'PRESS Q' : 'AMC 8'}
-                </span>
-              </div>
-            </button>
           </div>
+
+          {/* Authentic Brawl Stars Multi-Touch Dual-Stick Overlay (iPad + Mouse Drag + Keyboard Synced) */}
+          <BrawlTouchControls
+            inputRef={inputRef}
+            hasBall={hud.hasBall}
+            superCharge={hud.superCharge}
+            ammo={hud.ammo}
+            onTriggerMath={() => triggerMathPowerUp('manual_super')}
+          />
         </div>
       )}
 
@@ -1341,7 +1362,7 @@ export function BrawlBallArena({
             </p>
 
             <p className="mt-3 rounded-lg border border-white/10 bg-[#0D161F] px-3 py-2 font-mono text-[11px] text-slate-300">
-              WASD Move · Click Shoot/Kick · Space Super · Q AMC 8
+              Left Stick / WASD Move · Red Stick / Click Shoot · Gold Stick / Space Super · F Auto-Aim
             </p>
 
             <div className="mt-5 flex flex-col gap-2.5">

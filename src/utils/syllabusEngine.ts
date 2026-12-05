@@ -141,15 +141,30 @@ export function computeSyllabusProgress(
  * - 'medium': forces #11-18 Core Competition across the weakest uncovered domain
  * - 'hard': forces #19-25 Honor Roll Boss questions across the weakest uncovered domain
  */
+function shuffleList<T>(items: readonly T[], rng: () => number): T[] {
+  const arr = [...items];
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    const tmp = arr[i];
+    arr[i] = arr[j];
+    arr[j] = tmp;
+  }
+  return arr;
+}
+
 export function pickSyllabusGuidedQuestion(
   allQuestions: readonly AMCQuestion[],
   track: CoachDifficultyTrack,
   missedIds: readonly string[],
   solvedIds: readonly string[],
   lastId: string | null,
-  rng: () => number = Math.random
+  rng: () => number = Math.random,
+  recentIds: readonly string[] = []
 ): { question: AMCQuestion; targetUnit: SyllabusUnit } {
   const progress = computeSyllabusProgress(solvedIds, allQuestions);
+  const recentSet = new Set<string>(recentIds);
+  if (lastId) recentSet.add(lastId);
+  const notRecent = (q: AMCQuestion) => !recentSet.has(q.id);
   const notLast = (q: AMCQuestion) => q.id !== lastId;
 
   let targetUnit = progress.nextMission;
@@ -161,11 +176,15 @@ export function pickSyllabusGuidedQuestion(
       progress.nextMission;
   }
 
-  // 1. Prioritize missed questions inside this target unit or same difficulty (spaced repetition VAR)
+  // 1. Prioritize missed questions inside this target unit (spaced repetition VAR)
   const unitPool = allQuestions.filter(
     (q) => q.topic === targetUnit.topic && q.difficulty === targetUnit.difficulty
   );
-  const unitMissed = unitPool.filter((q) => missedIds.includes(q.id) && notLast(q));
+  const freshMissed = unitPool.filter((q) => missedIds.includes(q.id) && notRecent(q));
+  const unitMissed =
+    freshMissed.length > 0
+      ? freshMissed
+      : unitPool.filter((q) => missedIds.includes(q.id) && notLast(q));
   if (unitMissed.length > 0 && rng() < 0.5) {
     return {
       question: unitMissed[Math.floor(rng() * unitMissed.length)],
@@ -173,7 +192,14 @@ export function pickSyllabusGuidedQuestion(
     };
   }
 
-  // 2. Pick an unsolved question in the exact target Syllabus Unit
+  // 2. Pick a fresh unsolved question in the exact target Syllabus Unit (avoiding recent history!)
+  const freshUnitUnsolved = unitPool.filter((q) => !solvedIds.includes(q.id) && notRecent(q));
+  if (freshUnitUnsolved.length > 0) {
+    return {
+      question: freshUnitUnsolved[Math.floor(rng() * freshUnitUnsolved.length)],
+      targetUnit,
+    };
+  }
   const unitUnsolved = unitPool.filter((q) => !solvedIds.includes(q.id) && notLast(q));
   if (unitUnsolved.length > 0) {
     return {
@@ -182,7 +208,16 @@ export function pickSyllabusGuidedQuestion(
     };
   }
 
-  // 3. Fallback to any unsolved question at the same difficulty tier across other topics
+  // 3. Fallback to any fresh unsolved question at the same difficulty tier across other topics
+  const freshTierUnsolved = allQuestions.filter(
+    (q) => q.difficulty === targetUnit.difficulty && !solvedIds.includes(q.id) && notRecent(q)
+  );
+  if (freshTierUnsolved.length > 0) {
+    return {
+      question: freshTierUnsolved[Math.floor(rng() * freshTierUnsolved.length)],
+      targetUnit,
+    };
+  }
   const tierUnsolved = allQuestions.filter(
     (q) => q.difficulty === targetUnit.difficulty && !solvedIds.includes(q.id) && notLast(q)
   );
@@ -194,7 +229,8 @@ export function pickSyllabusGuidedQuestion(
   }
 
   // 4. Final fallback: any question in unitPool or bank
-  const fallback = unitPool.filter(notLast);
+  const freshFallback = unitPool.filter(notRecent);
+  const fallback = freshFallback.length > 0 ? freshFallback : unitPool.filter(notLast);
   return {
     question: fallback[Math.floor(rng() * fallback.length)] ?? unitPool[0] ?? allQuestions[0],
     targetUnit,
@@ -202,8 +238,8 @@ export function pickSyllabusGuidedQuestion(
 }
 
 /**
- * Builds a focused 5-question drill specifically for a given Syllabus Unit (topic + difficulty),
- * prioritizing missed then unsolved questions, with overflow from the same difficulty tier if needed.
+ * Builds a focused shuffled 5-question drill for a given Syllabus Unit (topic + difficulty),
+ * prioritizing missed then fresh unseen unsolved questions so drills never start on the same problem.
  */
 export function buildSyllabusUnitDrill(
   topic: Topic,
@@ -211,17 +247,47 @@ export function buildSyllabusUnitDrill(
   solvedIds: readonly string[],
   missedIds: readonly string[],
   allQuestions: readonly AMCQuestion[] = QUESTIONS,
-  size = 5
+  size = 5,
+  recentIds: readonly string[] = [],
+  rng: () => number = Math.random
 ): AMCQuestion[] {
+  const recentSet = new Set<string>(recentIds);
   const unitPool = allQuestions.filter((q) => q.topic === topic && q.difficulty === difficulty);
-  const missed = unitPool.filter((q) => missedIds.includes(q.id));
-  const unsolved = unitPool.filter((q) => !solvedIds.includes(q.id) && !missedIds.includes(q.id));
-  const rest = unitPool.filter((q) => solvedIds.includes(q.id));
+  const missedFresh = shuffleList(
+    unitPool.filter((q) => missedIds.includes(q.id) && !recentSet.has(q.id)),
+    rng
+  );
+  const missedRecent = shuffleList(
+    unitPool.filter((q) => missedIds.includes(q.id) && recentSet.has(q.id)),
+    rng
+  );
+  const unsolvedFresh = shuffleList(
+    unitPool.filter((q) => !solvedIds.includes(q.id) && !missedIds.includes(q.id) && !recentSet.has(q.id)),
+    rng
+  );
+  const unsolvedRecent = shuffleList(
+    unitPool.filter((q) => !solvedIds.includes(q.id) && !missedIds.includes(q.id) && recentSet.has(q.id)),
+    rng
+  );
+  const rest = shuffleList(
+    unitPool.filter((q) => solvedIds.includes(q.id)),
+    rng
+  );
 
-  const picked: AMCQuestion[] = [...missed, ...unsolved, ...rest].slice(0, size);
+  const picked: AMCQuestion[] = [
+    ...missedFresh,
+    ...unsolvedFresh,
+    ...missedRecent,
+    ...unsolvedRecent,
+    ...rest,
+  ].slice(0, size);
+
   if (picked.length < size) {
     const pickedIds = new Set(picked.map((q) => q.id));
-    const sameTier = allQuestions.filter((q) => q.difficulty === difficulty && !pickedIds.has(q.id));
+    const sameTier = shuffleList(
+      allQuestions.filter((q) => q.difficulty === difficulty && !pickedIds.has(q.id)),
+      rng
+    );
     picked.push(...sameTier.slice(0, size - picked.length));
   }
   return picked;

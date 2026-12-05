@@ -1,3 +1,4 @@
+import { findAutoAimTarget } from './brawlPhysics';
 import {
   Actor,
   ArenaObstacle,
@@ -609,38 +610,122 @@ function drawPlayerAimReticle(ctx: CanvasRenderingContext2D, world: BrawlWorld, 
   if (world.phase !== 'playing' || !player.alive) return;
   const hasBall = world.mode === 'brawl_ball' && world.ball.ownerId === player.id;
   const superReady = player.superCharge >= 100;
-  const angle = Math.atan2(input.mouseWorldY - player.y, input.mouseWorldX - player.x);
   const spec = BRAWLERS[player.brawlerId];
-  const guideLen = hasBall ? (superReady ? 340 : 250) : Math.min(spec.range, 280);
+
+  // Auto-aim target lock indicator so iPad/touch players see exactly who Tap-to-Shoot/Kick hits
+  const autoTarget = findAutoAimTarget(world, player);
+  if (autoTarget && !input.aimStickActive) {
+    const pulse = 1 + Math.sin(world.elapsedTime * 7) * 0.1;
+    ctx.save();
+    ctx.translate(autoTarget.x, autoTarget.y);
+    ctx.scale(pulse, pulse);
+    ctx.strokeStyle = autoTarget.kind === 'goal' ? 'rgba(250, 204, 21, 0.85)' : 'rgba(251, 113, 133, 0.72)';
+    ctx.lineWidth = 2.5;
+    ctx.setLineDash([6, 4]);
+    ctx.beginPath();
+    ctx.arc(0, 0, autoTarget.kind === 'goal' ? 30 : 32, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.restore();
+  }
+
+  // Only draw full aim cone when using mouse pointer aim OR dragging a touch aim stick
+  const showFullLane = input.aimStickActive || input.usePointerAim;
+  const angle = input.aimStickActive
+    ? input.aimStickAngle
+    : input.usePointerAim
+      ? Math.atan2(input.mouseWorldY - player.y, input.mouseWorldX - player.x)
+      : player.angle;
+
+  const isSuperAim = input.aimStickActive ? input.aimStickIsSuper : hasBall && superReady;
+  const canceled = input.aimStickActive && input.aimStickCanceled;
+  const guideLen = showFullLane
+    ? hasBall
+      ? isSuperAim
+        ? 360
+        : 270
+      : Math.min(spec.range, 310)
+    : 64;
 
   ctx.save();
   ctx.translate(player.x, player.y);
   ctx.rotate(angle);
 
-  ctx.fillStyle = hasBall
-    ? superReady
-      ? 'rgba(251, 191, 36, 0.28)'
-      : 'rgba(248, 250, 252, 0.24)'
-    : 'rgba(56, 189, 248, 0.16)';
-  ctx.strokeStyle = hasBall
-    ? superReady
-      ? 'rgba(251, 191, 36, 0.8)'
-      : 'rgba(248, 250, 252, 0.65)'
-    : 'rgba(56, 189, 248, 0.5)';
-  ctx.lineWidth = 2;
+  if (showFullLane) {
+    ctx.fillStyle = canceled
+      ? 'rgba(148, 163, 184, 0.16)'
+      : isSuperAim
+        ? 'rgba(251, 191, 36, 0.30)'
+        : hasBall
+          ? 'rgba(248, 250, 252, 0.25)'
+          : input.aimStickActive
+            ? 'rgba(244, 63, 94, 0.24)'
+            : 'rgba(56, 189, 248, 0.18)';
+    ctx.strokeStyle = canceled
+      ? 'rgba(148, 163, 184, 0.55)'
+      : isSuperAim
+        ? 'rgba(251, 191, 36, 0.88)'
+        : hasBall
+          ? 'rgba(248, 250, 252, 0.72)'
+          : input.aimStickActive
+            ? 'rgba(251, 113, 133, 0.85)'
+            : 'rgba(56, 189, 248, 0.55)';
+    ctx.lineWidth = 2.5;
 
-  const laneW = hasBall ? 24 : spec.projectileCount > 1 ? 62 : 20;
-  ctx.beginPath();
-  ctx.moveTo(player.radius + 6, -10);
-  ctx.lineTo(guideLen, -laneW / 2);
-  ctx.lineTo(guideLen + 12, 0);
-  ctx.lineTo(guideLen, laneW / 2);
-  ctx.lineTo(player.radius + 6, 10);
-  ctx.closePath();
-  ctx.fill();
-  ctx.stroke();
+    const laneW = hasBall ? 26 : spec.projectileCount > 1 ? 66 : 22;
+    ctx.beginPath();
+    ctx.moveTo(player.radius + 6, -10);
+    ctx.lineTo(guideLen, -laneW / 2);
+    ctx.lineTo(guideLen + 14, 0);
+    ctx.lineTo(guideLen, laneW / 2);
+    ctx.lineTo(player.radius + 6, 10);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  } else {
+    // Crisp forward facing chevron in touch walk mode
+    ctx.fillStyle = hasBall ? '#FACC15' : '#38BDF8';
+    ctx.strokeStyle = '#090D12';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(player.radius + 22, 0);
+    ctx.lineTo(player.radius + 9, -8);
+    ctx.lineTo(player.radius + 12, 0);
+    ctx.lineTo(player.radius + 9, 8);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  }
 
   ctx.restore();
+
+  // Helpful subtle objective arrow pointing to soccer ball or active AMC 8 Star Drop
+  const objPt =
+    world.mode === 'brawl_ball' && world.ball.ownerId !== player.id
+      ? { x: world.ball.x, y: world.ball.y, color: '#FFFFFF' }
+      : world.starDrop.active
+        ? { x: world.starDrop.x, y: world.starDrop.y, color: '#FACC15' }
+        : null;
+  if (objPt) {
+    const dist = Math.hypot(objPt.x - player.x, objPt.y - player.y);
+    if (dist > 220) {
+      const objAng = Math.atan2(objPt.y - player.y, objPt.x - player.x);
+      ctx.save();
+      ctx.translate(player.x + Math.cos(objAng) * (player.radius + 26), player.y + Math.sin(objAng) * (player.radius + 26));
+      ctx.rotate(objAng);
+      ctx.fillStyle = objPt.color;
+      ctx.strokeStyle = '#090D12';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(8, 0);
+      ctx.lineTo(-4, -5);
+      ctx.lineTo(-4, 5);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
 }
 
 function drawActorTelegraph(ctx: CanvasRenderingContext2D, actor: Actor): void {
@@ -738,19 +823,34 @@ function drawActor(ctx: CanvasRenderingContext2D, world: BrawlWorld, actor: Acto
   ctx.ellipse(0, actor.radius * 0.65, actor.radius * 0.95, actor.radius * 0.52, 0, 0, Math.PI * 2);
   ctx.fill();
 
-  // Team ring / Super ring
-  ctx.strokeStyle = actor.superCharge >= 100 && actor.isPlayer ? '#FACC15' : teamRingColor;
-  ctx.lineWidth = actor.isPlayer || actor.isBoss ? 4.5 : 3;
-  ctx.beginPath();
-  ctx.arc(0, 2, actor.radius + 6, 0, Math.PI * 2);
-  ctx.stroke();
+  // Team ring / Super ring (with pulsing golden Brawl Stars player ring so Jeremy stands out immediately!)
+  if (actor.isPlayer) {
+    const pulseR = actor.radius + 8 + Math.sin(world.elapsedTime * 6) * 1.8;
+    ctx.strokeStyle = actor.superCharge >= 100 ? '#FACC15' : '#38BDF8';
+    ctx.lineWidth = 4.5;
+    ctx.beginPath();
+    ctx.arc(0, 2, pulseR, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Soft bright under-glow so player is instantly distinguishable from AI teammates
+    ctx.fillStyle = actor.superCharge >= 100 ? 'rgba(250, 204, 21, 0.18)' : 'rgba(56, 189, 248, 0.18)';
+    ctx.beginPath();
+    ctx.arc(0, 2, pulseR, 0, Math.PI * 2);
+    ctx.fill();
+  } else {
+    ctx.strokeStyle = teamRingColor;
+    ctx.lineWidth = actor.isBoss ? 4.5 : 3;
+    ctx.beginPath();
+    ctx.arc(0, 2, actor.radius + 6, 0, Math.PI * 2);
+    ctx.stroke();
+  }
 
   if (actor.hyperchargeTimer > 0) {
     ctx.strokeStyle = '#C084FC';
     ctx.lineWidth = 3;
     ctx.setLineDash([7, 5]);
     ctx.beginPath();
-    ctx.arc(0, 2, actor.radius + 12, world.elapsedTime * 5, world.elapsedTime * 5 + Math.PI * 2);
+    ctx.arc(0, 2, actor.radius + 13, world.elapsedTime * 5, world.elapsedTime * 5 + Math.PI * 2);
     ctx.stroke();
     ctx.setLineDash([]);
   }
@@ -801,7 +901,7 @@ function drawActor(ctx: CanvasRenderingContext2D, world: BrawlWorld, actor: Acto
   ctx.stroke();
 
   ctx.fillStyle = actor.hitFlash > 0 ? '#FFFFFF' : bodyColor;
-  ctx.strokeStyle = '#090D12';
+  ctx.strokeStyle = actor.isPlayer ? '#FEF08A' : '#090D12';
   ctx.lineWidth = actor.isBoss ? 4.5 : 3.5;
   ctx.beginPath();
   ctx.arc(0, 0, actor.radius, 0, Math.PI * 2);
@@ -825,6 +925,19 @@ function drawActor(ctx: CanvasRenderingContext2D, world: BrawlWorld, actor: Acto
     ctx.fill();
   }
   ctx.restore();
+
+  // Crisp upright jersey number (#19) on Jeremy's player brawler!
+  if (actor.isPlayer) {
+    ctx.font = '700 13px "Barlow Condensed", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = '#090D12';
+    ctx.strokeText(`${world.playerNum}`, 0, bob + 1);
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillText(`${world.playerNum}`, 0, bob + 1);
+    ctx.textBaseline = 'alphabetic';
+  }
 
   // Overhead Nameplate + HP Bar + Mode Badges
   const barW = actor.isBoss ? 92 : 54;
@@ -935,6 +1048,20 @@ function drawBall(ctx: CanvasRenderingContext2D, world: BrawlWorld): void {
 function drawProjectiles(ctx: CanvasRenderingContext2D, world: BrawlWorld): void {
   for (const p of world.projectiles) {
     if (!p.active) continue;
+    // Glowing comet motion trail
+    const trailX = p.x - p.vx * 0.045;
+    const trailY = p.y - p.vy * 0.045;
+    ctx.save();
+    ctx.strokeStyle = p.color;
+    ctx.globalAlpha = p.isSuper ? 0.65 : 0.42;
+    ctx.lineWidth = p.radius * (p.isSuper ? 1.55 : 1.15);
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(trailX, trailY);
+    ctx.lineTo(p.x, p.y);
+    ctx.stroke();
+    ctx.restore();
+
     ctx.save();
     ctx.translate(p.x, p.y);
     ctx.fillStyle = p.color;
@@ -959,10 +1086,20 @@ function drawParticlesAndTexts(ctx: CanvasRenderingContext2D, world: BrawlWorld)
     const alpha = clamp(p.life / p.maxLife, 0, 1);
     ctx.save();
     ctx.globalAlpha = alpha;
-    ctx.fillStyle = p.color;
-    ctx.beginPath();
-    ctx.arc(p.x, p.y, p.size * (0.4 + alpha * 0.6), 0, Math.PI * 2);
-    ctx.fill();
+    if (p.kind === 'ring') {
+      const progress = 1 - alpha;
+      const curR = Math.max(8, p.size * (0.28 + progress * 0.72));
+      ctx.strokeStyle = p.color;
+      ctx.lineWidth = Math.max(2, 6 * alpha);
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, curR, 0, Math.PI * 2);
+      ctx.stroke();
+    } else {
+      ctx.fillStyle = p.color;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.size * (0.4 + alpha * 0.6), 0, Math.PI * 2);
+      ctx.fill();
+    }
     ctx.restore();
   }
 

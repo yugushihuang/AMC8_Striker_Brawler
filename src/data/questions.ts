@@ -1,3 +1,4 @@
+import { generateExpandedAmc8Bank } from './amc8ExpandedBank';
 import { HONOR_ROLL_CURATED } from './honorRollCurated';
 import { generateHonorRollBank } from './honorRollGenerator';
 
@@ -835,6 +836,7 @@ export const QUESTIONS: AMCQuestion[] = [
   ...PAST_AMC8_QUESTIONS,
   ...HONOR_ROLL_CURATED,
   ...generateHonorRollBank(),
+  ...generateExpandedAmc8Bank(),
 ];
 
 export interface PlaybookSection {

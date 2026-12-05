@@ -134,12 +134,46 @@ function buildFiveOptions(
   };
 }
 
+function makeUniqueAlt(base: string, seen: Set<string>): string {
+  const fracMatch = /^(\d+)\/(\d+)$/.exec(base);
+  const unitMatch = /^(\$?)(\d+(?:\.\d+)?)(.*)$/.exec(base);
+  let bump = 1;
+  while (bump < 40) {
+    let cand = '';
+    if (fracMatch) {
+      const n = Number(fracMatch[1]);
+      const d = Number(fracMatch[2]);
+      cand = fracStr(Math.max(1, n + bump), d + (n + bump >= d ? bump + 1 : 0));
+    } else if (unitMatch) {
+      const num = Number(unitMatch[2]);
+      const next = Math.max(1, num + bump * (unitMatch[1] === '$' ? 3 : 2));
+      cand = `${unitMatch[1]}${Number.isInteger(num) ? Math.round(next) : next.toFixed(1)}${unitMatch[3]}`;
+    } else {
+      cand = `${bump + 5}`;
+    }
+    if (!seen.has(cand)) return cand;
+    bump++;
+  }
+  return `${seen.size + 11}`;
+}
+
 function makeTwinOptions(correct: string, wrongs: [string, string, string], seed: number): {
   options: string[];
   answer: number;
 } {
-  const uniq = [correct, ...wrongs.filter((w) => w !== correct)];
-  while (uniq.length < 4) uniq.push(`${uniq.length + 1}`);
+  const seen = new Set<string>([correct]);
+  const uniq = [correct];
+  for (const w of wrongs) {
+    if (w && !seen.has(w)) {
+      seen.add(w);
+      uniq.push(w);
+    }
+  }
+  while (uniq.length < 4) {
+    const alt = makeUniqueAlt(correct, seen);
+    seen.add(alt);
+    uniq.push(alt);
+  }
   const arr = uniq.slice(0, 4).map((v, i) => ({ v, ok: i === 0 }));
   const rot = seed % 4;
   const rotated = [...arr.slice(rot), ...arr.slice(0, rot)];
@@ -147,6 +181,24 @@ function makeTwinOptions(correct: string, wrongs: [string, string, string], seed
     options: rotated.map((x) => x.v),
     answer: rotated.findIndex((x) => x.ok),
   };
+}
+
+function deduplicateSteps(steps: CoachStep[]): CoachStep[] {
+  return steps.map((step) => {
+    const correctVal = step.choices[step.correct];
+    const seen = new Set<string>([correctVal]);
+    const cleaned = step.choices.map((ch, idx) => {
+      if (idx === step.correct) return ch;
+      if (!seen.has(ch)) {
+        seen.add(ch);
+        return ch;
+      }
+      const alt = makeUniqueAlt(correctVal, seen);
+      seen.add(alt);
+      return alt;
+    });
+    return { ...step, choices: cleaned };
+  });
 }
 
 function makeQ(
@@ -178,7 +230,7 @@ function makeQ(
     answer,
     hint,
     wrongFeedback,
-    steps,
+    steps: deduplicateSteps(steps),
     fullExplanation,
     twin: {
       text: twinText,

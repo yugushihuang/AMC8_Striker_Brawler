@@ -230,6 +230,8 @@ function makeActor(params: {
     squashX: 1,
     squashY: 1,
     inBush: false,
+    timeSinceCombat: 0,
+    regenTickAccum: 0,
   };
 }
 
@@ -254,12 +256,12 @@ function spawnPositions(mode: BrawlGameMode): Record<string, { x: number; y: num
     };
   }
   return {
-    'blue-player': { x: 430, y: cy },
-    'blue-ally-1': { x: 300, y: cy - 175 },
-    'blue-ally-2': { x: 300, y: cy + 175 },
-    'red-chaser': { x: ARENA_WIDTH - 430, y: cy },
-    'red-sniper': { x: ARENA_WIDTH - 300, y: cy - 175 },
-    'red-charger': { x: ARENA_WIDTH - 300, y: cy + 175 },
+    'blue-player': { x: 520, y: cy },
+    'blue-ally-1': { x: 350, y: cy - 175 },
+    'blue-ally-2': { x: 260, y: cy + 135 },
+    'red-chaser': { x: ARENA_WIDTH - 360, y: cy },
+    'red-sniper': { x: ARENA_WIDTH - 290, y: cy - 175 },
+    'red-charger': { x: ARENA_WIDTH - 290, y: cy + 175 },
   };
 }
 
@@ -448,7 +450,8 @@ export function createBrawlWorld(
   playerName: string,
   startPhase: 'title' | 'playing' = 'title',
   mode: BrawlGameMode = 'brawl_ball',
-  initialMathTimer: number = MATH_FIRST_CHECKPOINT
+  initialMathTimer: number = MATH_FIRST_CHECKPOINT,
+  playerNum: number = 19
 ): BrawlWorld {
   const goalTop = (ARENA_HEIGHT - GOAL_HEIGHT) / 2;
   const goalBottom = goalTop + GOAL_HEIGHT;
@@ -461,6 +464,8 @@ export function createBrawlWorld(
     ownerId: '',
     x: 0,
     y: 0,
+    prevX: 0,
+    prevY: 0,
     vx: 0,
     vy: 0,
     radius: 8,
@@ -526,6 +531,7 @@ export function createBrawlWorld(
 
   return {
     mode,
+    playerNum,
     width: ARENA_WIDTH,
     height: ARENA_HEIGHT,
     goalTop,
@@ -606,13 +612,113 @@ export function createEmptyInput(): InputState {
     down: false,
     left: false,
     right: false,
+    moveAxisX: 0,
+    moveAxisY: 0,
     mouseWorldX: ARENA_WIDTH * 0.65,
     mouseWorldY: ARENA_HEIGHT / 2,
+    usePointerAim: true,
+    aimStickActive: false,
+    aimStickAngle: 0,
+    aimStickIsSuper: false,
+    aimStickCanceled: false,
     fireJustPressed: false,
     superJustPressed: false,
+    autoFireJustPressed: false,
+    autoSuperJustPressed: false,
     fireBufferTimer: 0,
     superBufferTimer: 0,
+    autoFireBufferTimer: 0,
+    autoSuperBufferTimer: 0,
   };
+}
+
+export function findAutoAimTarget(
+  world: BrawlWorld,
+  actor: Actor
+): { x: number; y: number; kind: 'goal' | 'enemy' | 'safe' | 'crate' } | null {
+  // 1. In Brawl Ball, if carrying the soccer ball, auto-aim directly at the opponent's goal!
+  if (world.mode === 'brawl_ball' && world.ball.ownerId === actor.id) {
+    const targetGoalX = actor.team === 'blue' ? world.width - 12 : 12;
+    const goalCy = (world.goalTop + world.goalBottom) / 2;
+    // Slight aim offset away from closest defender blocking the line
+    let targetGoalY = goalCy;
+    const goalie = world.actors.find(
+      (a) =>
+        a.alive &&
+        areOpponents(world, actor, a) &&
+        Math.abs(a.x - targetGoalX) < 260 &&
+        Math.abs(a.y - goalCy) < 110
+    );
+    if (goalie) {
+      targetGoalY = goalie.y >= goalCy ? world.goalTop + 44 : world.goalBottom - 44;
+    }
+    return { x: targetGoalX, y: targetGoalY, kind: 'goal' };
+  }
+
+  // 2. Nearest visible opponent within generous Brawl Stars auto-aim range
+  const spec = BRAWLERS[actor.brawlerId];
+  const maxAimRange = Math.max(spec.range + 180, 520);
+  let bestEnemy: Actor | null = null;
+  let bestD2 = maxAimRange * maxAimRange;
+  for (const other of world.actors) {
+    if (!other.alive || !areOpponents(world, actor, other)) continue;
+    // Don't lock onto hidden enemies deep in bushes
+    if (other.inBush && !other.isBoss && distSq(actor.x, actor.y, other.x, other.y) > 165 * 165) {
+      continue;
+    }
+    const d2 = distSq(actor.x, actor.y, other.x, other.y);
+    if (d2 < bestD2) {
+      bestD2 = d2;
+      bestEnemy = other;
+    }
+  }
+  if (bestEnemy) {
+    // Mild lead prediction for moving targets
+    const leadT = Math.min(0.18, Math.sqrt(bestD2) / Math.max(400, spec.projectileSpeed) * 0.45);
+    return {
+      x: clamp(bestEnemy.x + bestEnemy.vx * leadT, 24, world.width - 24),
+      y: clamp(bestEnemy.y + bestEnemy.vy * leadT, 24, world.height - 24),
+      kind: 'enemy',
+    };
+  }
+
+  // 3. In Heist, lock onto enemy Armored Trophy Safe if within reach
+  if (world.mode === 'heist') {
+    const safeX = actor.team === 'blue' ? RED_SAFE_X : BLUE_SAFE_X;
+    const safeY = world.height / 2;
+    if (distSq(actor.x, actor.y, safeX, safeY) <= 560 * 560) {
+      return { x: safeX, y: safeY, kind: 'safe' };
+    }
+  }
+
+  // 4. In Showdown, lock onto nearest Power-Cube crate
+  if (world.mode === 'showdown') {
+    let bestCrate: { x: number; y: number } | null = null;
+    let bestCrateD2 = 460 * 460;
+    for (const obs of world.obstacles) {
+      if (obs.destroyed || obs.kind !== 'crate') continue;
+      const cx = obs.x + obs.w / 2;
+      const cy = obs.y + obs.h / 2;
+      const d2 = distSq(actor.x, actor.y, cx, cy);
+      if (d2 < bestCrateD2) {
+        bestCrateD2 = d2;
+        bestCrate = { x: cx, y: cy };
+      }
+    }
+    if (bestCrate) {
+      return { x: bestCrate.x, y: bestCrate.y, kind: 'crate' };
+    }
+  }
+
+  return null;
+}
+
+export function computeAutoAimAngle(world: BrawlWorld, actor: Actor): number {
+  const target = findAutoAimTarget(world, actor);
+  if (target) {
+    return Math.atan2(target.y - actor.y, target.x - actor.x);
+  }
+  return actor.angle;
 }
 
 function pushSound(world: BrawlWorld, event: SoundEvent): void {
@@ -648,6 +754,21 @@ export function spawnParticles(
     p.color = color;
     p.kind = kind;
   }
+}
+
+function spawnRingEffect(world: BrawlWorld, x: number, y: number, color: string, maxRadius: number): void {
+  const p = world.particles[world.particleCursor];
+  world.particleCursor = (world.particleCursor + 1) % MAX_PARTICLES;
+  p.active = true;
+  p.x = x;
+  p.y = y;
+  p.vx = 0;
+  p.vy = 0;
+  p.size = maxRadius;
+  p.maxLife = 0.34;
+  p.life = 0.34;
+  p.color = color;
+  p.kind = 'ring';
 }
 
 function spawnFloatingText(world: BrawlWorld, x: number, y: number, text: string, color: string): void {
@@ -694,8 +815,12 @@ function spawnProjectile(
   slot.active = true;
   slot.team = owner.team;
   slot.ownerId = owner.id;
-  slot.x = owner.x + Math.cos(angle) * (owner.radius + 10);
-  slot.y = owner.y + Math.sin(angle) * (owner.radius + 10);
+  const sx = owner.x + Math.cos(angle) * (owner.radius + 10);
+  const sy = owner.y + Math.sin(angle) * (owner.radius + 10);
+  slot.x = sx;
+  slot.y = sy;
+  slot.prevX = sx;
+  slot.prevY = sy;
   slot.vx = Math.cos(angle) * speed;
   slot.vy = Math.sin(angle) * speed;
   slot.radius = radius;
@@ -753,6 +878,8 @@ function getEffectiveDamage(actor: Actor): number {
 
 export function firePrimary(world: BrawlWorld, actor: Actor, angle: number): boolean {
   if (!actor.alive || actor.stunTimer > 0 || actor.ammo < 1 || actor.attackCooldown > 0) return false;
+  actor.timeSinceCombat = 0;
+  actor.angle = angle;
 
   // In Brawl Ball: if actor holds the soccer ball -> KICK / PASS!
   if (world.mode === 'brawl_ball' && world.ball.ownerId === actor.id) {
@@ -815,12 +942,15 @@ export function firePrimary(world: BrawlWorld, actor: Actor, angle: number): boo
 
 export function fireSuper(world: BrawlWorld, actor: Actor, angle: number): boolean {
   if (!actor.alive || actor.stunTimer > 0 || actor.superCharge < 100) return false;
+  actor.timeSinceCombat = 0;
+  actor.angle = angle;
   actor.superCharge = 0;
   actor.attackCooldown = 0.3;
   actor.squashX = 1.3;
   actor.squashY = 0.74;
   world.shakeTrauma = Math.min(1, world.shakeTrauma + 0.45);
   world.hitstopTimer = Math.max(world.hitstopTimer, 0.045);
+  spawnRingEffect(world, actor.x, actor.y, '#FACC15', actor.brawlerId === 'keeper' ? 175 : 74);
 
   // In Brawl Ball: if holding the soccer ball -> GOLDEN SUPER SHOT
   if (world.mode === 'brawl_ball' && world.ball.ownerId === actor.id) {
@@ -906,6 +1036,7 @@ function destroyCrate(world: BrawlWorld, obs: ArenaObstacle): void {
   const cx = obs.x + obs.w / 2;
   const cy = obs.y + obs.h / 2;
   spawnParticles(world, cx, cy, 14, '#D97706', 90, 260, 5);
+  spawnRingEffect(world, cx, cy, '#F59E0B', 56);
   pushSound(world, { type: 'crate' });
   if (world.mode === 'showdown') {
     spawnPickup(world, 'cube', cx, cy, 90);
@@ -947,6 +1078,9 @@ function applyDamage(
 
   target.hp = Math.max(0, target.hp - amount);
   target.hitFlash = 0.08;
+  target.timeSinceCombat = 0;
+  target.regenTickAccum = 0;
+  if (attacker) attacker.timeSinceCombat = 0;
   const knockScale = target.isBoss ? 0.15 : 1;
   target.vx += knockVx * knockScale;
   target.vy += knockVy * knockScale;
@@ -1101,6 +1235,7 @@ function applyDamage(
     world.hitstopTimer = Math.max(world.hitstopTimer, 0.055);
     world.shakeTrauma = Math.min(1, world.shakeTrauma + 0.5);
     spawnParticles(world, target.x, target.y, 20, '#FBBF24', 110, 360, 5.5);
+    spawnRingEffect(world, target.x, target.y, target.team === 'red' ? '#FB7185' : '#38BDF8', 78);
     spawnFloatingText(world, target.x, target.y - 42, 'K.O.!', '#FDE047');
     pushSound(world, { type: 'ko' });
   } else {
@@ -1514,8 +1649,9 @@ function updateAiActor(world: BrawlWorld, actor: Actor, dt: number, isDemo: bool
   const ownGoalX = isBlue ? 60 : world.width - 60;
   const cy = world.height / 2;
 
+  const kickoffPoise = !isDemo && !isBlue && world.elapsedTime < 0.85 ? 0.35 : 1;
   const ramp = isDemo ? 0.78 : clamp(0.82 + (world.elapsedTime / 90) * 0.24, 0.82, 1.08);
-  const effectiveSpeed = actor.speed * ramp;
+  const effectiveSpeed = actor.speed * ramp * kickoffPoise;
 
   // Brawl Ball ball-carrier AI
   if (world.mode === 'brawl_ball' && world.ball.ownerId === actor.id) {
@@ -2070,17 +2206,31 @@ export function stepBrawlWorld(world: BrawlWorld, input: InputState, rawDt: numb
 
   // Input buffer timers
   if (input.fireJustPressed) {
-    input.fireBufferTimer = 0.12;
+    input.fireBufferTimer = 0.14;
     input.fireJustPressed = false;
   } else {
     input.fireBufferTimer = Math.max(0, input.fireBufferTimer - dt);
   }
 
   if (input.superJustPressed) {
-    input.superBufferTimer = 0.12;
+    input.superBufferTimer = 0.14;
     input.superJustPressed = false;
   } else {
     input.superBufferTimer = Math.max(0, input.superBufferTimer - dt);
+  }
+
+  if (input.autoFireJustPressed) {
+    input.autoFireBufferTimer = 0.14;
+    input.autoFireJustPressed = false;
+  } else {
+    input.autoFireBufferTimer = Math.max(0, input.autoFireBufferTimer - dt);
+  }
+
+  if (input.autoSuperJustPressed) {
+    input.autoSuperBufferTimer = 0.14;
+    input.autoSuperJustPressed = false;
+  } else {
+    input.autoSuperBufferTimer = Math.max(0, input.autoSuperBufferTimer - dt);
   }
 
   // Star Drop (Golden AMC 8 Power-Up) spawning in active match
@@ -2158,6 +2308,25 @@ export function stepBrawlWorld(world: BrawlWorld, input: InputState, rawDt: numb
       actor.superCharge = Math.min(PASSIVE_SUPER_CAP, actor.superCharge + 2.2 * dt);
     }
 
+    // Brawl Stars out-of-combat health regeneration (3.0s out of combat -> +13% maxHp/s)
+    if (!actor.isBoss) {
+      actor.timeSinceCombat += dt;
+      if (actor.timeSinceCombat >= 3.0 && actor.hp < actor.maxHp) {
+        const healAmount = actor.maxHp * 0.13 * dt;
+        actor.hp = Math.min(actor.maxHp, actor.hp + healAmount);
+        actor.ghostHp = Math.max(actor.ghostHp, actor.hp);
+        actor.regenTickAccum += healAmount;
+        if (actor.regenTickAccum >= Math.max(180, actor.maxHp * 0.08)) {
+          const tickVal = Math.round(actor.regenTickAccum);
+          actor.regenTickAccum = 0;
+          if (actor.isPlayer) {
+            spawnFloatingText(world, actor.x, actor.y - actor.radius - 16, `+${tickVal}`, '#4ADE80');
+          }
+          spawnParticles(world, actor.x, actor.y, 3, '#4ADE80', 30, 80, 3.2);
+        }
+      }
+    }
+
     if (actor.dashTimer > 0) {
       actor.dashTimer -= dt;
       actor.vx = actor.dashVx;
@@ -2181,24 +2350,50 @@ export function stepBrawlWorld(world: BrawlWorld, input: InputState, rawDt: numb
         }
       }
     } else if (actor.isPlayer && !isDemo) {
-      let ix = (input.right ? 1 : 0) - (input.left ? 1 : 0);
-      let iy = (input.down ? 1 : 0) - (input.up ? 1 : 0);
-      const len = Math.hypot(ix, iy);
-      if (len > 0) {
-        ix /= len;
-        iy /= len;
+      const keyX = (input.right ? 1 : 0) - (input.left ? 1 : 0);
+      const keyY = (input.down ? 1 : 0) - (input.up ? 1 : 0);
+      const analogMag = Math.hypot(input.moveAxisX, input.moveAxisY);
+
+      let ix = 0;
+      let iy = 0;
+      if (keyX !== 0 || keyY !== 0) {
+        const kLen = Math.hypot(keyX, keyY);
+        ix = keyX / kLen;
+        iy = keyY / kLen;
+      } else if (analogMag > 0.08) {
+        const clampedMag = Math.min(1, analogMag);
+        ix = (input.moveAxisX / analogMag) * clampedMag;
+        iy = (input.moveAxisY / analogMag) * clampedMag;
       }
+
       const speedMult = actor.hyperchargeTimer > 0 ? 1.24 : 1;
       const targetVx = ix * actor.speed * speedMult;
       const targetVy = iy * actor.speed * speedMult;
-      actor.vx += (targetVx - actor.vx) * Math.min(1, dt * 15);
-      actor.vy += (targetVy - actor.vy) * Math.min(1, dt * 15);
+      actor.vx += (targetVx - actor.vx) * Math.min(1, dt * 16);
+      actor.vy += (targetVy - actor.vy) * Math.min(1, dt * 16);
 
-      actor.angle = Math.atan2(input.mouseWorldY - actor.y, input.mouseWorldX - actor.x);
+      // Update facing angle: active touch aim stick > desktop mouse pointer > movement direction
+      if (input.aimStickActive) {
+        actor.angle = input.aimStickAngle;
+      } else if (input.usePointerAim) {
+        actor.angle = Math.atan2(input.mouseWorldY - actor.y, input.mouseWorldX - actor.x);
+      } else if (Math.hypot(ix, iy) > 0.08) {
+        actor.angle = Math.atan2(iy, ix);
+      }
 
-      if (input.superBufferTimer > 0 && actor.superCharge >= 100) {
+      if (input.autoSuperBufferTimer > 0 && actor.superCharge >= 100) {
+        const autoAng = computeAutoAimAngle(world, actor);
+        if (fireSuper(world, actor, autoAng)) {
+          input.autoSuperBufferTimer = 0;
+        }
+      } else if (input.superBufferTimer > 0 && actor.superCharge >= 100) {
         if (fireSuper(world, actor, actor.angle)) {
           input.superBufferTimer = 0;
+        }
+      } else if (input.autoFireBufferTimer > 0 && actor.ammo >= 1 && actor.attackCooldown <= 0) {
+        const autoAng = computeAutoAimAngle(world, actor);
+        if (firePrimary(world, actor, autoAng)) {
+          input.autoFireBufferTimer = 0;
         }
       } else if (input.fireBufferTimer > 0 && actor.ammo >= 1 && actor.attackCooldown <= 0) {
         if (firePrimary(world, actor, actor.angle)) {
@@ -2215,6 +2410,11 @@ export function stepBrawlWorld(world: BrawlWorld, input: InputState, rawDt: numb
     actor.y += actor.vy * dt;
     const stepDist = Math.hypot(actor.x - prevX, actor.y - prevY);
     actor.stridePhase += stepDist * 0.085;
+
+    // Subtle sprint dust when moving fast on turf
+    if (actor.isPlayer && stepDist > 3.2 && Math.random() < 0.22) {
+      spawnParticles(world, actor.x, actor.y + actor.radius * 0.55, 1, 'rgba(226, 232, 240, 0.55)', 12, 36, 3.2, 'dust');
+    }
 
     actor.x = clamp(actor.x, actor.radius + 16, world.width - actor.radius - 16);
     actor.y = clamp(actor.y, actor.radius + 16, world.height - actor.radius - 16);
@@ -2237,6 +2437,19 @@ export function stepBrawlWorld(world: BrawlWorld, input: InputState, rawDt: numb
       if (push.hit) {
         actor.x = push.x;
         actor.y = push.y;
+        // Smooth Brawl Stars corner-slide assist so thumbstick movement glides past crate corners
+        if (actor.isPlayer) {
+          const vMag = Math.hypot(actor.vx, actor.vy);
+          if (vMag > 30) {
+            const tx = -push.ny;
+            const ty = push.nx;
+            const slideDot = (actor.vx * tx + actor.vy * ty) / vMag;
+            if (Math.abs(slideDot) > 0.15) {
+              actor.x += tx * Math.sign(slideDot) * vMag * 0.25 * dt;
+              actor.y += ty * Math.sign(slideDot) * vMag * 0.25 * dt;
+            }
+          }
+        }
       }
     }
 
@@ -2328,6 +2541,8 @@ export function stepBrawlWorld(world: BrawlWorld, input: InputState, rawDt: numb
   // Update projectiles
   for (const proj of world.projectiles) {
     if (!proj.active) continue;
+    proj.prevX = proj.x;
+    proj.prevY = proj.y;
     const step = Math.hypot(proj.vx * dt, proj.vy * dt);
     proj.x += proj.vx * dt;
     proj.y += proj.vy * dt;

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   applyAmcPowerUp,
+  computeAutoAimAngle,
   createBrawlWorld,
   createEmptyInput,
   extractHudSnapshot,
@@ -304,6 +305,66 @@ test('Showdown ends cleanly when matchTime reaches 0 and Brawl Ball Overtime is 
   stepBrawlWorld(bb, input, 0.05);
   assert.equal(bb.phase, 'gameover', 'Brawl Ball Overtime must cap and never run forever');
 });
+
+test('analog touch joystick moves player smoothly in any direction and auto-aim shoots toward targets', () => {
+  const world = createBrawlWorld('striker', 'Jeremy', 'playing', 'brawl_ball', 25, 19);
+  assert.equal(world.playerNum, 19);
+  const input = createEmptyInput();
+  const player = world.actors.find((a) => a.isPlayer)!;
+  const startX = player.x;
+  const startY = player.y;
+
+  // Drag virtual joystick diagonally down-right (iPad touch analog axis)
+  input.moveAxisX = 0.8;
+  input.moveAxisY = 0.6;
+  input.usePointerAim = false;
+  for (let i = 0; i < 20; i++) {
+    stepBrawlWorld(world, input, 1 / 30);
+  }
+  assert.ok(player.x > startX + 80, `Expected joystick to move player right from ${startX}, got ${player.x}`);
+  assert.ok(player.y > startY + 50, `Expected joystick to move player down from ${startY}, got ${player.y}`);
+
+  // Auto-aim quick-fire triggers projectile cleanly toward nearest rival
+  const aimAngle = computeAutoAimAngle(world, player);
+  assert.ok(Number.isFinite(aimAngle), 'computeAutoAimAngle must return a valid finite angle');
+  input.autoFireJustPressed = true;
+  stepBrawlWorld(world, input, 1 / 60);
+  assert.ok(
+    world.projectiles.some((p) => p.active && p.ownerId === player.id),
+    'Auto-aim quick-fire must spawn a player projectile'
+  );
+});
+
+test('out-of-combat HP auto-regeneration heals damaged player after 3 seconds without combat', () => {
+  const world = createBrawlWorld('striker', 'Jeremy', 'playing', 'brawl_ball', 25, 19);
+  const input = createEmptyInput();
+  const player = world.actors.find((a) => a.isPlayer)!;
+
+  // Move rivals far away so they don't hit the player during regen window
+  for (const a of world.actors) {
+    if (a.team === 'red') {
+      a.x = 1350;
+      a.y = 750;
+      a.stunTimer = 10;
+    }
+  }
+  player.hp = Math.round(player.maxHp * 0.5);
+  player.timeSinceCombat = 0;
+  const hpAfterDamage = player.hp;
+
+  // After 2.0s out of combat -> should NOT regen yet
+  for (let i = 0; i < 60; i++) {
+    stepBrawlWorld(world, input, 1 / 30);
+  }
+  assert.equal(player.hp, hpAfterDamage, 'HP should not regenerate before 3.0s out of combat');
+
+  // After 2.5 more seconds (4.5s total) -> MUST regenerate HP!
+  for (let i = 0; i < 75; i++) {
+    stepBrawlWorld(world, input, 1 / 30);
+  }
+  assert.ok(player.hp > hpAfterDamage + 300, `Expected HP regen above ${hpAfterDamage + 300}, got ${player.hp}`);
+});
+
 
 
 

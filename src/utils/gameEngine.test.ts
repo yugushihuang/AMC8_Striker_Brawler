@@ -17,20 +17,26 @@ import {
   validateProfileInput,
 } from './gameEngine';
 
-test('AMC 8 Honor Roll question bank has 190 verified unique problems balanced across all 15 syllabus cells', async () => {
+test('AMC 8 Honor Roll question bank has 1,000+ verified unique problems balanced across all 15 syllabus cells', async () => {
   const { TOPICS } = await import('../data/questions');
-  assert.equal(QUESTIONS.length, 190);
+  assert.ok(QUESTIONS.length >= 1000, `Expected >= 1,000 AMC 8 questions, got ${QUESTIONS.length}`);
   const ids = new Set<string>();
+  const texts = new Set<string>();
   for (const q of QUESTIONS) {
     assert.ok(!ids.has(q.id), `Duplicate id ${q.id}`);
     ids.add(q.id);
+    assert.ok(!texts.has(q.text), `Duplicate prompt text in ${q.id}: ${q.text}`);
+    texts.add(q.text);
     assert.equal(q.options.length, 5, `${q.id} must have 5 choices`);
     assert.equal(new Set(q.options).size, 5, `${q.id} must have 5 distinct choices: ${q.options.join(', ')}`);
     assert.ok(q.answer >= 0 && q.answer <= 4, `${q.id} answer out of bounds`);
     assert.ok(q.steps.length >= 2 && q.steps.length <= 3, `${q.id} must have 2-3 coaching steps`);
     for (const step of q.steps) {
       assert.ok(step.correct >= 0 && step.correct < step.choices.length, `${q.id} invalid step correct`);
+      assert.equal(new Set(step.choices).size, step.choices.length, `${q.id} duplicate step choices`);
     }
+    assert.ok(q.twin.options.length >= 4, `${q.id} twin must have 4 options`);
+    assert.equal(new Set(q.twin.options).size, q.twin.options.length, `${q.id} duplicate twin options`);
     assert.ok(q.twin.answer >= 0 && q.twin.answer < q.twin.options.length, `${q.id} invalid twin answer`);
     for (let i = 0; i < 5; i++) {
       if (i !== q.answer) {
@@ -38,11 +44,11 @@ test('AMC 8 Honor Roll question bank has 190 verified unique problems balanced a
       }
     }
   }
-  // Verify every one of the 15 syllabus cells (5 official domains x 3 tiers) has >= 6 problems
+  // Verify every one of the 15 syllabus cells (5 official domains x 3 tiers) has >= 60 problems
   for (const topic of TOPICS) {
     for (const difficulty of ['easy', 'medium', 'hard'] as const) {
       const count = QUESTIONS.filter((q) => q.topic === topic && q.difficulty === difficulty).length;
-      assert.ok(count >= 6, `Syllabus cell (${topic}, ${difficulty}) has only ${count} questions (need >= 6)`);
+      assert.ok(count >= 60, `Syllabus cell (${topic}, ${difficulty}) has only ${count} questions (need >= 60)`);
     }
   }
 });
@@ -195,7 +201,7 @@ test('timer, accuracy, profile validation, and storage sanitization handle edge 
   assert.deepEqual(sanitized.unlockedModes, ['brawl_ball']);
 });
 
-test('all 152 AMC 8 options have clean formatting with zero "+ 1" fallback artifacts and rich Big Explanations', async () => {
+test('all 1,000+ AMC 8 options have clean formatting with zero "+ 1" fallback artifacts and rich Big Explanations', async () => {
   const { buildBigExplanation } = await import('./explanationBuilder');
   for (const q of QUESTIONS) {
     for (const opt of q.options) {
@@ -304,10 +310,33 @@ test('Systematic AMC 8 Syllabus Engine spirals across all 5 domains and auto-esc
   assert.equal(pick.question.difficulty, 'medium');
   assert.equal(pick.targetUnit.difficulty, 'medium');
 
-  // Targeted 5-Q unit drill builds 5 matching problems
-  const drill = buildSyllabusUnitDrill('Geometry', 'hard', [], [], QUESTIONS, 5);
-  assert.equal(drill.length, 5);
-  assert.ok(drill.every((q) => q.topic === 'Geometry' && q.difficulty === 'hard'));
+  // Targeted 5-Q unit drill builds 5 matching problems and avoids repeating recent opening questions
+  const drill1 = buildSyllabusUnitDrill('Geometry', 'hard', [], [], QUESTIONS, 5);
+  assert.equal(drill1.length, 5);
+  assert.ok(drill1.every((q) => q.topic === 'Geometry' && q.difficulty === 'hard'));
+
+  const drill2 = buildSyllabusUnitDrill(
+    'Geometry',
+    'hard',
+    [],
+    [],
+    QUESTIONS,
+    5,
+    drill1.map((q) => q.id)
+  );
+  assert.equal(drill2.length, 5);
+  assert.ok(
+    !drill1.some((q) => q.id === drill2[0].id),
+    'New unit drill must not repeat questions from the previous drill when unseen questions exist'
+  );
+
+  // Sequential guided picks with recentIds history never repeat the same opening question
+  const seen: string[] = [];
+  for (let i = 0; i < 20; i++) {
+    const res = pickSyllabusGuidedQuestion(QUESTIONS, 'syllabus', [], [], seen[0] ?? null, Math.random, seen);
+    assert.ok(!seen.includes(res.question.id), `Repeated recent question ${res.question.id} within 20 picks`);
+    seen.unshift(res.question.id);
+  }
 });
 
 test('Mandatory Mastery Gate blocks skipping after a wrong answer until concept check AND similar problem both pass', async () => {

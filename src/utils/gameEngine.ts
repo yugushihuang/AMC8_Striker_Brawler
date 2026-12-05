@@ -587,8 +587,17 @@ export function buildMatchPool(
   allQuestions: readonly AMCQuestion[],
   missedIds: readonly string[],
   singleQuestionId?: string,
-  rng: () => number = Math.random
+  rng: () => number = Math.random,
+  recentIds: readonly string[] = []
 ): { questions: AMCQuestion[]; timedSeconds: number } {
+  const recentSet = new Set<string>(recentIds);
+  const pickFresh = (pool: readonly AMCQuestion[], count: number): AMCQuestion[] => {
+    const fresh = shuffleArray(pool.filter((q) => !recentSet.has(q.id)), rng);
+    if (fresh.length >= count) return fresh.slice(0, count);
+    const recent = shuffleArray(pool.filter((q) => recentSet.has(q.id)), rng);
+    return [...fresh, ...recent].slice(0, count);
+  };
+
   if (mode === 'single' && singleQuestionId) {
     return {
       questions: allQuestions.filter((q) => q.id === singleQuestionId),
@@ -598,46 +607,49 @@ export function buildMatchPool(
 
   if (mode === 'easy') {
     return {
-      questions: shuffleArray(
+      questions: pickFresh(
         allQuestions.filter((q) => q.difficulty === 'easy'),
-        rng
-      ).slice(0, 5),
+        5
+      ),
       timedSeconds: 0,
     };
   }
 
   if (mode === 'medium') {
     return {
-      questions: shuffleArray(
+      questions: pickFresh(
         allQuestions.filter((q) => q.difficulty === 'medium'),
-        rng
-      ).slice(0, 5),
+        5
+      ),
       timedSeconds: 0,
     };
   }
 
   if (mode === 'hard') {
     return {
-      questions: shuffleArray(
+      questions: pickFresh(
         allQuestions.filter((q) => q.difficulty === 'hard'),
-        rng
-      ).slice(0, 5),
+        5
+      ),
       timedSeconds: 0,
     };
   }
 
   if (mode === 'vault') {
     return {
-      questions: allQuestions.filter((q) => missedIds.includes(q.id)),
+      questions: shuffleArray(
+        allQuestions.filter((q) => missedIds.includes(q.id)),
+        rng
+      ),
       timedSeconds: 0,
     };
   }
 
   if (mode === 'full_mock') {
     // Official MAA AMC 8 blueprint: 25 questions in 40:00 (10 easy + 8 medium + 7 hard)
-    const easy = shuffleArray(allQuestions.filter((q) => q.difficulty === 'easy'), rng).slice(0, 10);
-    const med = shuffleArray(allQuestions.filter((q) => q.difficulty === 'medium'), rng).slice(0, 8);
-    const hard = shuffleArray(allQuestions.filter((q) => q.difficulty === 'hard'), rng).slice(0, 7);
+    const easy = pickFresh(allQuestions.filter((q) => q.difficulty === 'easy'), 10);
+    const med = pickFresh(allQuestions.filter((q) => q.difficulty === 'medium'), 8);
+    const hard = pickFresh(allQuestions.filter((q) => q.difficulty === 'hard'), 7);
     return {
       questions: [...easy, ...med, ...hard],
       timedSeconds: 40 * 60,
@@ -645,9 +657,9 @@ export function buildMatchPool(
   }
 
   if (mode === 'exam') {
-    const easy = shuffleArray(allQuestions.filter((q) => q.difficulty === 'easy'), rng).slice(0, 4);
-    const med = shuffleArray(allQuestions.filter((q) => q.difficulty === 'medium'), rng).slice(0, 3);
-    const hard = shuffleArray(allQuestions.filter((q) => q.difficulty === 'hard'), rng).slice(0, 3);
+    const easy = pickFresh(allQuestions.filter((q) => q.difficulty === 'easy'), 4);
+    const med = pickFresh(allQuestions.filter((q) => q.difficulty === 'medium'), 3);
+    const hard = pickFresh(allQuestions.filter((q) => q.difficulty === 'hard'), 3);
     return {
       questions: [...easy, ...med, ...hard],
       timedSeconds: 16 * 60,
@@ -655,9 +667,9 @@ export function buildMatchPool(
   }
 
   // Default balanced 5-question league match
-  const easy = shuffleArray(allQuestions.filter((q) => q.difficulty === 'easy'), rng).slice(0, 2);
-  const med = shuffleArray(allQuestions.filter((q) => q.difficulty === 'medium'), rng).slice(0, 2);
-  const hard = shuffleArray(allQuestions.filter((q) => q.difficulty === 'hard'), rng).slice(0, 1);
+  const easy = pickFresh(allQuestions.filter((q) => q.difficulty === 'easy'), 2);
+  const med = pickFresh(allQuestions.filter((q) => q.difficulty === 'medium'), 2);
+  const hard = pickFresh(allQuestions.filter((q) => q.difficulty === 'hard'), 1);
   return {
     questions: [...easy, ...med, ...hard],
     timedSeconds: 0,

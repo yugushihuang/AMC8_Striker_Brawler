@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { AMCQuestion, Difficulty, QUESTIONS, Topic } from './data/questions';
 import {
   BrawlGameMode,
@@ -52,6 +52,27 @@ export default function App() {
     return new URLSearchParams(window.location.search).get('autostart') === '1';
   });
   const [loggedIn, setLoggedIn] = useState(autostart);
+  const recentQuizIdsRef = useRef<string[]>(
+    (() => {
+      try {
+        const raw = sessionStorage.getItem('striker_recent_quiz_ids');
+        const parsed = raw ? JSON.parse(raw) : [];
+        return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+      } catch {
+        return [];
+      }
+    })()
+  );
+
+  const recordRecentQuizIds = useCallback((ids: string[]) => {
+    const next = [...ids, ...recentQuizIdsRef.current.filter((x) => !ids.includes(x))].slice(0, 50);
+    recentQuizIdsRef.current = next;
+    try {
+      sessionStorage.setItem('striker_recent_quiz_ids', JSON.stringify(next));
+    } catch {
+      // Ignore storage errors
+    }
+  }, []);
 
   const handleExitToArena = useCallback(() => {
     setQuizSession(null);
@@ -148,9 +169,12 @@ export default function App() {
         mode,
         QUESTIONS,
         player.missedIds,
-        singleQuestionId
+        singleQuestionId,
+        Math.random,
+        recentQuizIdsRef.current
       );
       if (questions.length === 0) return;
+      recordRecentQuizIds(questions.map((q) => q.id));
       const opponent = OPPONENTS[Math.floor(Math.random() * OPPONENTS.length)];
       setQuizSummary(null);
       setQuizSession({
@@ -167,7 +191,7 @@ export default function App() {
         timeLeft: timedSeconds,
       });
     },
-    [player.missedIds]
+    [player.missedIds, recordRecentQuizIds]
   );
 
   // Launch targeted 5-question AMC 8 Syllabus Unit drill for an exact (topic, difficulty) cell
@@ -179,9 +203,11 @@ export default function App() {
         player.solvedIds,
         player.missedIds,
         QUESTIONS,
-        5
+        5,
+        recentQuizIdsRef.current
       );
       if (questions.length === 0) return;
+      recordRecentQuizIds(questions.map((q) => q.id));
       const opponent = OPPONENTS[Math.floor(Math.random() * OPPONENTS.length)];
       setQuizSummary(null);
       setQuizSession({
@@ -198,7 +224,7 @@ export default function App() {
         timeLeft: 0,
       });
     },
-    [player.solvedIds, player.missedIds]
+    [player.solvedIds, player.missedIds, recordRecentQuizIds]
   );
 
   const syllabus = computeSyllabusProgress(player.solvedIds, QUESTIONS);
