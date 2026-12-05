@@ -23,7 +23,10 @@ import {
   HEIST_SAFE_RADIUS,
   InputState,
   MATCH_DURATION,
+  MATH_CHECKPOINT_INTERVAL,
+  MATH_FIRST_CHECKPOINT,
   MathTriggerReason,
+  OVERTIME_MAX_DURATION,
   PASSIVE_SUPER_CAP,
   Particle,
   Projectile,
@@ -444,7 +447,8 @@ export function createBrawlWorld(
   playerBrawler: BrawlerId,
   playerName: string,
   startPhase: 'title' | 'playing' = 'title',
-  mode: BrawlGameMode = 'brawl_ball'
+  mode: BrawlGameMode = 'brawl_ball',
+  initialMathTimer: number = MATH_FIRST_CHECKPOINT
 ): BrawlWorld {
   const goalTop = (ARENA_HEIGHT - GOAL_HEIGHT) / 2;
   const goalBottom = goalTop + GOAL_HEIGHT;
@@ -532,6 +536,7 @@ export function createBrawlWorld(
     redScore: 0,
     goalsToWin: GOALS_TO_WIN,
     matchTime: mode === 'boss_fight' ? 180 : mode === 'bounty' ? 90 : MATCH_DURATION,
+    overtimeTimer: OVERTIME_MAX_DURATION,
     elapsedTime: 0,
     overtime: false,
     goalFreezeTimer: 0,
@@ -568,6 +573,13 @@ export function createBrawlWorld(
     gemSpawnTimer: 3.2,
     gemCountdownTeam: null,
     gemCountdownTimer: 0,
+    gemVault5Triggered: false,
+    gemVault10Triggered: false,
+    bountySurge6Triggered: false,
+    bountySurge14Triggered: false,
+    showdownFinal3Triggered: false,
+    heistShield65Triggered: false,
+    heistShield30Triggered: false,
     stormInset: 0,
     showdownRank: 6,
     blueSafeHp: HEIST_SAFE_MAX_HP,
@@ -580,6 +592,7 @@ export function createBrawlWorld(
     playerKos: 0,
     playerDamageDealt: 0,
     mathSolvedInMatch: 0,
+    mathCheckpointTimer: clamp(initialMathTimer, 2, MATH_CHECKPOINT_INTERVAL),
     clutchSavesLeft: 2,
     attackTokens: 3,
     pendingSounds: [],
@@ -1020,6 +1033,16 @@ function applyDamage(
         world.goalBannerText =
           world.winner === 'blue' ? 'STAR BOUNTY VICTORY!' : 'RIVAL TEAM HIT 20★!';
         world.goalFreezeTimer = 0.7;
+      } else if (world.phase === 'playing' && !world.pendingMathTrigger) {
+        if (!world.bountySurge6Triggered && world.blueScore >= 6) {
+          world.bountySurge6Triggered = true;
+          world.pendingMathTrigger = 'bounty_star';
+          pushSound(world, { type: 'whistle' });
+        } else if (!world.bountySurge14Triggered && world.blueScore >= 14) {
+          world.bountySurge14Triggered = true;
+          world.pendingMathTrigger = 'bounty_star';
+          pushSound(world, { type: 'whistle' });
+        }
       }
     }
 
@@ -1040,6 +1063,16 @@ function applyDamage(
         world.winner = 'blue';
         world.goalBannerText = 'GOLDEN BOOT VICTORY #1!';
         world.goalFreezeTimer = 0.7;
+      } else if (
+        world.phase === 'playing' &&
+        !world.pendingMathTrigger &&
+        !world.showdownFinal3Triggered &&
+        aliveList.length <= 3 &&
+        aliveList.some((a) => a.isPlayer)
+      ) {
+        world.showdownFinal3Triggered = true;
+        world.pendingMathTrigger = 'showdown_crate';
+        pushSound(world, { type: 'whistle' });
       }
     }
 
@@ -1080,6 +1113,9 @@ export function applyAmcPowerUp(
   outcome: 'correct' | 'comeback' | 'miss',
   reason: MathTriggerReason = 'star_drop'
 ): void {
+  // Completing any AMC 8 challenge resets the recurring mandatory checkpoint clock
+  world.mathCheckpointTimer = MATH_CHECKPOINT_INTERVAL;
+
   const player = world.actors.find((a) => a.isPlayer);
   if (!player) return;
 
@@ -1139,6 +1175,9 @@ export function applyAmcPowerUp(
       const gemGain = outcome === 'correct' ? 3 : 2;
       world.mathSolvedInMatch += 1;
       player.gemsHeld += gemGain;
+      const blueAfter = getTeamGems(world, 'blue');
+      if (blueAfter >= 5) world.gemVault5Triggered = true;
+      if (blueAfter >= GEMS_TO_WIN) world.gemVault10Triggered = true;
       player.superCharge = 100;
       player.hp = player.maxHp;
       player.ghostHp = player.maxHp;
@@ -1877,6 +1916,16 @@ export function stepBrawlWorld(world: BrawlWorld, input: InputState, rawDt: numb
 
   // Mode-specific match clocks & win mechanics
   if (!isDemo) {
+    // Universal Mandatory AMC 8 Checkpoint Clock — no game mode can run endlessly without math!
+    if (!world.pendingMathTrigger && world.goalFreezeTimer <= 0) {
+      world.mathCheckpointTimer = Math.max(0, world.mathCheckpointTimer - dt);
+      if (world.mathCheckpointTimer <= 0) {
+        world.pendingMathTrigger = 'match_checkpoint';
+        pushSound(world, { type: 'whistle' });
+        return;
+      }
+    }
+
     if (world.mode === 'brawl_ball') {
       if (!world.overtime) {
         world.matchTime = Math.max(0, world.matchTime - dt);
@@ -1888,6 +1937,7 @@ export function stepBrawlWorld(world: BrawlWorld, input: InputState, rawDt: numb
             return;
           } else {
             world.overtime = true;
+            world.overtimeTimer = OVERTIME_MAX_DURATION;
             world.goalBannerText = 'OVERTIME — NEXT GOAL WINS!';
             for (const obs of world.obstacles) {
               if (obs.kind === 'crate' && !obs.destroyed) destroyCrate(world, obs);
@@ -1895,6 +1945,14 @@ export function stepBrawlWorld(world: BrawlWorld, input: InputState, rawDt: numb
             pushSound(world, { type: 'whistle' });
             world.shakeTrauma = 0.6;
           }
+        }
+      } else {
+        world.overtimeTimer = Math.max(0, world.overtimeTimer - dt);
+        if (world.overtimeTimer <= 0) {
+          world.winner = world.blueScore >= world.redScore ? 'blue' : 'red';
+          world.phase = 'gameover';
+          pushSound(world, { type: 'whistle' });
+          return;
         }
       }
     } else if (world.mode === 'gem_grab') {
@@ -1941,6 +1999,18 @@ export function stepBrawlWorld(world: BrawlWorld, input: InputState, rawDt: numb
         world.gemCountdownTimer = 0;
       }
 
+      if (!world.pendingMathTrigger) {
+        if (!world.gemVault5Triggered && blueGems >= 5) {
+          world.gemVault5Triggered = true;
+          world.pendingMathTrigger = 'gem_vault';
+          pushSound(world, { type: 'whistle' });
+        } else if (!world.gemVault10Triggered && blueGems >= GEMS_TO_WIN) {
+          world.gemVault10Triggered = true;
+          world.pendingMathTrigger = 'gem_vault';
+          pushSound(world, { type: 'whistle' });
+        }
+      }
+
       if (world.matchTime <= 0) {
         world.winner = blueGems >= redGems ? 'blue' : 'red';
         world.phase = 'gameover';
@@ -1967,9 +2037,18 @@ export function stepBrawlWorld(world: BrawlWorld, input: InputState, rawDt: numb
       }
     } else if (world.mode === 'showdown') {
       if (world.elapsedTime > 4) {
-        world.stormInset = Math.min(340, world.stormInset + dt * 7.2);
+        world.stormInset = Math.min(540, world.stormInset + dt * 7.8);
       }
       world.matchTime = Math.max(0, world.matchTime - dt);
+      if (world.matchTime <= 0) {
+        const aliveList = world.actors.filter((a) => a.alive);
+        const playerAlive = aliveList.some((a) => a.isPlayer);
+        world.showdownRank = playerAlive ? Math.max(1, aliveList.length) : world.showdownRank;
+        world.winner = playerAlive && aliveList.length === 1 ? 'blue' : 'red';
+        world.phase = 'gameover';
+        pushSound(world, { type: 'whistle' });
+        return;
+      }
     } else if (world.mode === 'boss_fight') {
       world.matchTime = Math.max(0, world.matchTime - dt);
       if (world.matchTime <= 0) {
@@ -2310,7 +2389,18 @@ export function stepBrawlWorld(world: BrawlWorld, input: InputState, rawDt: numb
             world.goalFreezeTimer = 0.75;
             pushSound(world, { type: 'goal' });
           } else {
-            pushSound(world, { type: 'crate' });
+            const safeRatio = world.redSafeHp / Math.max(1, world.safeMaxHp);
+            if (!world.pendingMathTrigger && !world.heistShield65Triggered && safeRatio <= 0.65) {
+              world.heistShield65Triggered = true;
+              world.pendingMathTrigger = 'heist_barrage';
+              pushSound(world, { type: 'whistle' });
+            } else if (!world.pendingMathTrigger && !world.heistShield30Triggered && safeRatio <= 0.3) {
+              world.heistShield30Triggered = true;
+              world.pendingMathTrigger = 'heist_barrage';
+              pushSound(world, { type: 'whistle' });
+            } else {
+              pushSound(world, { type: 'crate' });
+            }
           }
         } else {
           world.blueSafeHp = Math.max(0, world.blueSafeHp - proj.damage);
@@ -2487,6 +2577,7 @@ export function extractHudSnapshot(world: BrawlWorld): BrawlHudSnapshot {
     kos: world.playerKos,
     damageDealt: Math.round(world.playerDamageDealt),
     mathSolvedInMatch: world.mathSolvedInMatch,
+    nextMathSeconds: Math.ceil(world.mathCheckpointTimer),
     clutchSavesLeft: world.clutchSavesLeft,
     blueGems,
     redGems,

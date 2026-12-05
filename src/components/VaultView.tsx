@@ -13,15 +13,10 @@ export function VaultView({ player, onStartMatch, onSelectQuestion }: VaultViewP
 
   return (
     <div className="space-y-7">
-      <div className="flex flex-wrap items-end justify-between gap-4 border-b border-white/10 pb-6">
-        <div>
-          <h1 className="font-display text-3xl font-bold tracking-tight text-white sm:text-4xl">
-            VAR Film Room
-          </h1>
-          <p className="mt-1.5 max-w-2xl text-sm text-slate-400">
-            Every missed question is logged here automatically. Re-solve each play cleanly to clear it from your Film Room.
-          </p>
-        </div>
+      <div className="flex flex-wrap items-end justify-between gap-4 border-b border-white/10 pb-5">
+        <h1 className="font-display text-3xl font-bold tracking-tight text-white">
+          Mistakes to Review
+        </h1>
 
         <button
           type="button"
@@ -30,7 +25,7 @@ export function VaultView({ player, onStartMatch, onSelectQuestion }: VaultViewP
           className="inline-flex h-11 items-center gap-2 rounded-xl bg-emerald-500 px-5 text-sm font-semibold text-slate-950 transition-colors hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-40 whitespace-nowrap shrink-0"
         >
           <Play className="h-4 w-4 fill-current" aria-hidden="true" />
-          <span>Train All Missed Shots ({missedQuestions.length})</span>
+          <span>Retry All ({missedQuestions.length})</span>
         </button>
       </div>
 
@@ -40,10 +35,10 @@ export function VaultView({ player, onStartMatch, onSelectQuestion }: VaultViewP
             <ShieldCheck className="h-7 w-7" aria-hidden="true" />
           </div>
           <h2 className="mt-4 font-display text-2xl font-bold text-white">
-            Clean Sheet — Zero Unresolved Mistakes
+            All Clear!
           </h2>
-          <p className="mt-2 max-w-md text-sm text-slate-400">
-            Whenever you miss a shot in Match Day, Timed Mini-Exam, or Skill Drills, it is saved here so you can study the play and clear it.
+          <p className="mt-2 max-w-sm text-sm text-slate-400">
+            Missed problems will appear here so you can try them again.
           </p>
           <button
             type="button"

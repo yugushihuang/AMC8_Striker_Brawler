@@ -188,8 +188,8 @@ test('timer, accuracy, profile validation, and storage sanitization handle edge 
   }
 
   const sanitized = sanitizeLoadedState({ name: '', num: 999, xp: -10, badges: ['fake', 'first_goal'] });
-  assert.equal(sanitized.name, 'Striker');
-  assert.equal(sanitized.num, 10);
+  assert.equal(sanitized.name, 'Jeremy');
+  assert.equal(sanitized.num, 19);
   assert.equal(sanitized.xp, 0);
   assert.deepEqual(sanitized.badges, ['first_goal']);
   assert.deepEqual(sanitized.unlockedModes, ['brawl_ball']);
@@ -309,5 +309,44 @@ test('Systematic AMC 8 Syllabus Engine spirals across all 5 domains and auto-esc
   assert.equal(drill.length, 5);
   assert.ok(drill.every((q) => q.topic === 'Geometry' && q.difficulty === 'hard'));
 });
+
+test('Mandatory Mastery Gate blocks skipping after a wrong answer until concept check AND similar problem both pass', async () => {
+  const { evaluateMasteryGate } = await import('./gameEngine');
+
+  // Correct answer -> no gate required
+  const onCorrect = evaluateMasteryGate(false, 0, 2, false);
+  assert.equal(onCorrect.required, false);
+  assert.equal(onCorrect.canContinue, true);
+
+  // Wrong answer, 0/2 concept steps done -> blocked at concept_check
+  const wrongStart = evaluateMasteryGate(true, 0, 2, false);
+  assert.equal(wrongStart.required, true);
+  assert.equal(wrongStart.conceptPassed, false);
+  assert.equal(wrongStart.canContinue, false);
+  assert.equal(wrongStart.nextRequirement, 'concept_check');
+
+  // Wrong answer, 1/2 concept steps done -> still blocked at concept_check
+  const midConcept = evaluateMasteryGate(true, 1, 2, false);
+  assert.equal(midConcept.canContinue, false);
+  assert.equal(midConcept.nextRequirement, 'concept_check');
+
+  // Wrong answer, 2/2 concept steps done, similar problem NOT solved -> blocked at similar_problem
+  const conceptOnly = evaluateMasteryGate(true, 2, 2, false);
+  assert.equal(conceptOnly.conceptPassed, true);
+  assert.equal(conceptOnly.canContinue, false);
+  assert.equal(conceptOnly.nextRequirement, 'similar_problem');
+
+  // Wrong answer, similar problem somehow solved without concept steps -> still blocked!
+  const skipConcept = evaluateMasteryGate(true, 0, 2, true);
+  assert.equal(skipConcept.canContinue, false);
+
+  // Wrong answer, BOTH 2/2 concept steps AND similar problem passed -> UNLOCKED!
+  const mastered = evaluateMasteryGate(true, 2, 2, true);
+  assert.equal(mastered.conceptPassed, true);
+  assert.equal(mastered.similarProblemPassed, true);
+  assert.equal(mastered.canContinue, true);
+  assert.equal(mastered.nextRequirement, 'done');
+});
+
 
 

@@ -22,8 +22,10 @@ import {
 import { buildSyllabusUnitDrill, computeSyllabusProgress } from './utils/syllabusEngine';
 import { playTone } from './utils/sound';
 import { BrawlBallArena } from './components/BrawlBallArena';
+import { LoginScreen } from './components/LoginScreen';
 import { TrainingDrawer, TrainingDrawerTab } from './components/TrainingDrawer';
 import { MatchArenaView } from './components/MatchArenaView';
+import { MatchSummaryData, MatchSummaryView } from './components/MatchSummaryView';
 import { ProfileModal, ResetConfirmModal } from './components/ProfileModal';
 
 function loadPlayerState(): PlayerState {
@@ -40,13 +42,51 @@ export default function App() {
   const [player, setPlayer] = useState<PlayerState>(loadPlayerState);
   const [trainingTab, setTrainingTab] = useState<TrainingDrawerTab | null>(null);
   const [quizSession, setQuizSession] = useState<MatchSession | null>(null);
+  const [quizSummary, setQuizSummary] = useState<MatchSummaryData | null>(null);
   const [profileOpen, setProfileOpen] = useState(false);
   const [resetOpen, setResetOpen] = useState(false);
   const [newlyUnlockedMode, setNewlyUnlockedMode] = useState<BrawlGameMode | null>(null);
+  const [exitToArenaSeq, setExitToArenaSeq] = useState(0);
   const [autostart] = useState(() => {
     if (typeof window === 'undefined') return false;
     return new URLSearchParams(window.location.search).get('autostart') === '1';
   });
+  const [loggedIn, setLoggedIn] = useState(autostart);
+
+  const handleExitToArena = useCallback(() => {
+    setQuizSession(null);
+    setQuizSummary(null);
+    setTrainingTab(null);
+    setProfileOpen(false);
+    setResetOpen(false);
+    setExitToArenaSeq((n) => n + 1);
+  }, []);
+
+  // Countdown timer for timed AMC 8 drills & 40-minute 25-Q Mock Exam (pauses while studying explanation)
+  const isTimedQuizRunning = Boolean(quizSession && quizSession.timeLeft > 0 && !quizSession.answered);
+  useEffect(() => {
+    if (!isTimedQuizRunning) return;
+    const id = window.setInterval(() => {
+      setQuizSession((prev) => {
+        if (!prev || prev.answered || prev.timeLeft <= 0) return prev;
+        const nextLeft = prev.timeLeft - 1;
+        if (nextLeft <= 0) {
+          setQuizSummary({
+            mode: prev.mode,
+            us: prev.us,
+            them: prev.them,
+            total: prev.questions.length,
+            opponent: prev.opponent,
+            missedInVault: player.missedIds.length,
+            timedOut: true,
+          });
+          return null;
+        }
+        return { ...prev, timeLeft: nextLeft };
+      });
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [isTimedQuizRunning, player.missedIds.length]);
 
   useEffect(() => {
     try {
@@ -112,6 +152,7 @@ export default function App() {
       );
       if (questions.length === 0) return;
       const opponent = OPPONENTS[Math.floor(Math.random() * OPPONENTS.length)];
+      setQuizSummary(null);
       setQuizSession({
         mode,
         questions,
@@ -142,6 +183,7 @@ export default function App() {
       );
       if (questions.length === 0) return;
       const opponent = OPPONENTS[Math.floor(Math.random() * OPPONENTS.length)];
+      setQuizSummary(null);
       setQuizSession({
         mode: 'syllabus_unit',
         questions,
@@ -234,14 +276,36 @@ export default function App() {
         quizSession.them
       );
       if (updated !== player) setPlayer(updated);
+      setQuizSummary({
+        mode: quizSession.mode,
+        us: quizSession.us,
+        them: quizSession.them,
+        total: quizSession.questions.length,
+        opponent: quizSession.opponent,
+        missedInVault: updated.missedIds.length,
+      });
       setQuizSession(null);
     }
   };
 
-  const overlayActive = trainingTab !== null || quizSession !== null || profileOpen || resetOpen;
+  const overlayActive =
+    trainingTab !== null || quizSession !== null || quizSummary !== null || profileOpen || resetOpen;
   const readiness = computeHonorRollReadiness(player, QUESTIONS);
   const accuracyPct = getAccuracyPercent(player.goals, player.attempts);
   const modeStatuses = getModeUnlockStatuses(player, QUESTIONS);
+
+  if (!loggedIn) {
+    return (
+      <LoginScreen
+        initialName={player.name}
+        initialNum={player.num}
+        onLogin={(name, num) => {
+          setPlayer((prev) => ({ ...prev, name, num }));
+          setLoggedIn(true);
+        }}
+      />
+    );
+  }
 
   return (
     <div className="min-h-screen bg-[#081018] text-slate-100">
@@ -259,7 +323,9 @@ export default function App() {
         soundEnabled={player.sound}
         autostart={autostart}
         trainingOpen={overlayActive}
+        exitToArenaSeq={exitToArenaSeq}
         onToggleSound={handleToggleSound}
+        onSwitchPlayer={() => setLoggedIn(false)}
         onOpenTraining={(tab = 'syllabus') => setTrainingTab(tab)}
         onStartTierDrill={handleStartTierDrill}
         onDismissUnlockBanner={() => setNewlyUnlockedMode(null)}
@@ -269,18 +335,37 @@ export default function App() {
         onMatchGoalBonus={handleMatchGoalBonus}
       />
 
-      {trainingTab !== null && !quizSession && (
+      {trainingTab !== null && !quizSession && !quizSummary && (
         <TrainingDrawer
           player={player}
           syllabus={syllabus}
-          modeStatuses={modeStatuses}
           initialTab={trainingTab}
-          onClose={() => setTrainingTab(null)}
+          onClose={handleExitToArena}
           onStartQuizMatch={startQuizDrill}
           onStartSyllabusUnit={startSyllabusUnitDrill}
           onOpenProfile={() => setProfileOpen(true)}
           onRequestReset={() => setResetOpen(true)}
         />
+      )}
+
+      {/* Standalone AMC 8 Drill / 25-Q Mock / Replay Summary */}
+      {quizSummary && !quizSession && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-[#0B1218]/95 px-4 py-8"
+          role="dialog"
+          aria-modal="true"
+          aria-label="AMC 8 Drill Summary"
+        >
+          <MatchSummaryView
+            summary={quizSummary}
+            onPlayAgain={(mode) => startQuizDrill(mode)}
+            onOpenVault={() => {
+              setQuizSummary(null);
+              setTrainingTab('vault');
+            }}
+            onBackHome={handleExitToArena}
+          />
+        </div>
       )}
 
       {/* Standalone AMC 8 Drill / 25-Q Mock / VAR Replay View */}
@@ -299,7 +384,6 @@ export default function App() {
               onSelectOption={handleQuizSelect}
               onSubmitAnswer={handleQuizSubmit}
               onNextQuestion={handleQuizNext}
-              onExitMatch={() => setQuizSession(null)}
               onToggleSound={handleToggleSound}
               onStepCorrect={handleAmcStepCorrect}
               onTwinSolved={(isComeback) => {

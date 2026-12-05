@@ -15,7 +15,6 @@ import { Difficulty, QUESTIONS, Topic } from '../data/questions';
 import {
   BADGES,
   MatchMode,
-  ModeUnlockStatus,
   PlayerState,
   computeHonorRollReadiness,
   getAccuracyPercent,
@@ -32,7 +31,6 @@ export type TrainingDrawerTab = 'syllabus' | 'drills' | 'vault' | 'playbook' | '
 interface TrainingDrawerProps {
   player: PlayerState;
   syllabus: SyllabusProgress;
-  modeStatuses: ModeUnlockStatus[];
   initialTab?: TrainingDrawerTab;
   onClose: () => void;
   onStartQuizMatch: (mode: MatchMode, singleQuestionId?: string) => void;
@@ -44,7 +42,6 @@ interface TrainingDrawerProps {
 export function TrainingDrawer({
   player,
   syllabus,
-  modeStatuses,
   initialTab = 'syllabus',
   onClose,
   onStartQuizMatch,
@@ -62,7 +59,7 @@ export function TrainingDrawer({
       className="fixed inset-0 z-50 overflow-y-auto bg-[#0B1218] text-slate-100"
       role="dialog"
       aria-modal="true"
-      aria-label="AMC 8 Honor Roll Training Camp"
+      aria-label="AMC 8 Study Hub"
     >
       <div className="sticky top-0 z-10 border-b border-white/10 bg-[#0B1218]/95">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 px-4 py-3.5 sm:px-6">
@@ -72,7 +69,7 @@ export function TrainingDrawer({
             className="inline-flex h-10 items-center gap-2 rounded-lg border border-white/15 bg-[#121C25] px-4 text-xs font-semibold text-white transition-colors hover:border-emerald-400/50 whitespace-nowrap"
           >
             <ArrowLeft className="h-4 w-4 text-emerald-400" aria-hidden="true" />
-            <span>Back to Brawl Arena</span>
+            <span>Back to Arena</span>
           </button>
 
           <div className="flex flex-wrap items-center gap-1 rounded-xl border border-white/10 bg-[#121C25] p-1">
@@ -85,7 +82,7 @@ export function TrainingDrawer({
               }`}
             >
               <Compass className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>AMC 8 Syllabus ({syllabus.clearedUnits}/{syllabus.totalUnits})</span>
+              <span>Study Map</span>
             </button>
             <button
               type="button"
@@ -95,7 +92,7 @@ export function TrainingDrawer({
               }`}
             >
               <Target className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>AMC 8 Bank ({QUESTIONS.length})</span>
+              <span>Problems</span>
             </button>
             <button
               type="button"
@@ -105,7 +102,7 @@ export function TrainingDrawer({
               }`}
             >
               <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>VAR Film Room ({player.missedIds.length})</span>
+              <span>Mistakes ({player.missedIds.length})</span>
             </button>
             <button
               type="button"
@@ -115,7 +112,7 @@ export function TrainingDrawer({
               }`}
             >
               <BookOpen className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Playbook</span>
+              <span>Formulas</span>
             </button>
             <button
               type="button"
@@ -125,21 +122,21 @@ export function TrainingDrawer({
               }`}
             >
               <Trophy className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Honor Roll &amp; Badges</span>
+              <span>Trophies</span>
             </button>
           </div>
         </div>
       </div>
 
       <div className="mx-auto max-w-6xl space-y-7 px-4 py-7 sm:px-6">
-        {/* Honor Roll Readiness Dashboard Banner */}
-        <div className="grid gap-4 rounded-2xl border border-amber-400/30 bg-[#111C26] p-5 lg:grid-cols-12">
-          <div className="lg:col-span-5">
+        {/* Clean AMC 8 Score & Quick Exam Strip */}
+        <div className="grid gap-4 rounded-2xl border border-amber-400/25 bg-[#111C26] p-5 lg:grid-cols-12">
+          <div className="flex flex-col justify-center lg:col-span-4">
             <div className="flex items-center gap-2 text-xs font-semibold text-amber-300">
               <Award className="h-4 w-4" aria-hidden="true" />
-              <span>AMC 8 HONOR ROLL TRACKER · TOP 5% GOAL (19+/25)</span>
+              <span>AMC 8 Score Estimate</span>
             </div>
-            <div className="mt-2 flex items-baseline gap-3">
+            <div className="mt-1.5 flex items-baseline gap-3">
               <span className="font-display text-5xl font-bold text-white tabular-nums">
                 {readiness.projectedScore}
                 <span className="text-2xl text-slate-400">/25</span>
@@ -148,29 +145,23 @@ export function TrainingDrawer({
                 {readiness.tierLabel}
               </span>
             </div>
-            <p className="mt-1.5 text-xs text-slate-400">
-              Mastered {player.solvedIds.length} of {QUESTIONS.length} problems · Next syllabus unit:{' '}
-              <strong className="text-sky-300">
-                {syllabus.nextMission.topic} ({syllabus.nextMission.stageLabel})
-              </strong>
-            </p>
           </div>
 
-          <div className="grid grid-cols-3 gap-2.5 lg:col-span-4">
+          <div className="grid grid-cols-3 gap-2.5 lg:col-span-5">
             <div className="rounded-xl border border-white/10 bg-[#0D161E] p-3">
-              <p className="text-[11px] font-semibold text-slate-400">#1–10 Base</p>
+              <p className="text-xs font-medium text-slate-400">#1–10</p>
               <p className="mt-1 font-mono text-lg font-bold text-emerald-300 tabular-nums">
                 {readiness.easySolved}/{readiness.easyTotal}
               </p>
             </div>
             <div className="rounded-xl border border-white/10 bg-[#0D161E] p-3">
-              <p className="text-[11px] font-semibold text-slate-400">#11–18 Mid</p>
+              <p className="text-xs font-medium text-slate-400">#11–18</p>
               <p className="mt-1 font-mono text-lg font-bold text-sky-300 tabular-nums">
                 {readiness.mediumSolved}/{readiness.mediumTotal}
               </p>
             </div>
             <div className="rounded-xl border border-white/10 bg-[#0D161E] p-3">
-              <p className="text-[11px] font-semibold text-slate-400">#19–25 HR</p>
+              <p className="text-xs font-medium text-slate-400">#19–25</p>
               <p className="mt-1 font-mono text-lg font-bold text-amber-300 tabular-nums">
                 {readiness.hardSolved}/{readiness.hardTotal}
               </p>
@@ -184,7 +175,7 @@ export function TrainingDrawer({
               className="inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-amber-400 px-3.5 text-xs font-bold text-slate-950 hover:bg-amber-300 whitespace-nowrap"
             >
               <Clock className="h-4 w-4" aria-hidden="true" />
-              <span>25-Q Official Mock (40:00)</span>
+              <span>25-Q Mock Exam (40m)</span>
             </button>
             <button
               type="button"
@@ -192,7 +183,7 @@ export function TrainingDrawer({
               className="inline-flex h-10 items-center justify-center gap-2 rounded-lg border border-emerald-400/40 bg-emerald-500/15 px-3.5 text-xs font-semibold text-emerald-200 hover:bg-emerald-500/25 whitespace-nowrap"
             >
               <Flame className="h-4 w-4 text-amber-300" aria-hidden="true" />
-              <span>Honor Roll Gauntlet (#19–25)</span>
+              <span>#19–25 Challenge</span>
             </button>
           </div>
         </div>
@@ -200,7 +191,6 @@ export function TrainingDrawer({
         {tab === 'syllabus' && (
           <SyllabusRoadmapView
             syllabus={syllabus}
-            modeStatuses={modeStatuses}
             onStartSyllabusUnit={onStartSyllabusUnit}
           />
         )}

@@ -4,14 +4,14 @@ import {
   CheckCircle2,
   Clock,
   HelpCircle,
-  LogOut,
+  Lock,
   RotateCcw,
   Volume2,
   VolumeX,
   XCircle,
 } from 'lucide-react';
 import { DIFFICULTY_LABELS } from '../data/questions';
-import { MatchSession, formatTimer, getXpForDifficulty } from '../utils/gameEngine';
+import { MatchSession, evaluateMasteryGate, formatTimer, getXpForDifficulty } from '../utils/gameEngine';
 import { CoachMasterclassPanel } from './CoachMasterclassPanel';
 import { QuestionDiagram } from './QuestionDiagram';
 import { TacticalScratchpad } from './TacticalScratchpad';
@@ -23,7 +23,6 @@ interface MatchArenaViewProps {
   onSelectOption: (idx: number) => void;
   onSubmitAnswer: () => void;
   onNextQuestion: () => void;
-  onExitMatch: () => void;
   onToggleSound: () => void;
   onStepCorrect: () => void;
   onTwinSolved: (isComeback: boolean) => void;
@@ -39,7 +38,6 @@ export function MatchArenaView({
   onSelectOption,
   onSubmitAnswer,
   onNextQuestion,
-  onExitMatch,
   onToggleSound,
   onStepCorrect,
   onTwinSolved,
@@ -47,8 +45,9 @@ export function MatchArenaView({
   const q = match.questions[match.index];
   const [showHint, setShowHint] = useState(false);
 
-  // Twin drill state per question
+  // Mastery gate & twin drill state per question
   const [showTwin, setShowTwin] = useState(false);
+  const [stepsDone, setStepsDone] = useState(0);
   const [twinSolved, setTwinSolved] = useState(false);
   const [twinWrongChoices, setTwinWrongChoices] = useState<Record<number, boolean>>({});
 
@@ -56,19 +55,64 @@ export function MatchArenaView({
   useEffect(() => {
     setShowHint(false);
     setShowTwin(false);
+    setStepsDone(0);
     setTwinSolved(false);
     setTwinWrongChoices({});
   }, [match.index, q.id]);
 
   const isCorrect = match.answered && match.selected === q.answer;
   const isWrong = match.answered && match.selected !== q.answer;
+  const gate = evaluateMasteryGate(isWrong, stepsDone, q.steps.length, twinSolved);
   const xpGain = getXpForDifficulty(q.difficulty);
   const isLastQuestion = match.index + 1 >= match.questions.length;
 
-  const progressPct =
-    match.questions.length > 1
-      ? Math.round((match.index / (match.questions.length - 1)) * 90)
-      : 45;
+  const progressPct = Math.round(
+    ((match.index + (match.answered ? 1 : 0)) / Math.max(1, match.questions.length)) * 100
+  );
+
+  // Keyboard shortcuts: A-E / 1-5 select answer, Enter submits or advances when unlocked
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+
+      if (!match.answered) {
+        const keyMap: Record<string, number> = {
+          KeyA: 0,
+          Digit1: 0,
+          KeyB: 1,
+          Digit2: 1,
+          KeyC: 2,
+          Digit3: 2,
+          KeyD: 3,
+          Digit4: 3,
+          KeyE: 4,
+          Digit5: 4,
+        };
+        if (e.code in keyMap && keyMap[e.code] < q.options.length) {
+          onSelectOption(keyMap[e.code]);
+          return;
+        }
+        if (e.code === 'Enter' && match.selected !== null) {
+          e.preventDefault();
+          onSubmitAnswer();
+        }
+      } else if (e.code === 'Enter' && gate.canContinue) {
+        e.preventDefault();
+        onNextQuestion();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    gate.canContinue,
+    match.answered,
+    match.selected,
+    onNextQuestion,
+    onSelectOption,
+    onSubmitAnswer,
+    q.options.length,
+  ]);
 
   const handleTwinChoice = (choiceIndex: number, isComeback: boolean) => {
     if (twinSolved) return;
@@ -122,15 +166,6 @@ export function MatchArenaView({
             ) : (
               <VolumeX className="h-4 w-4 text-slate-500" aria-hidden="true" />
             )}
-          </button>
-
-          <button
-            type="button"
-            onClick={onExitMatch}
-            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-white/10 bg-[#172430] px-3 text-xs font-semibold text-slate-200 transition-colors hover:border-white/25 hover:text-white whitespace-nowrap"
-          >
-            <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Exit</span>
           </button>
         </div>
       </div>
@@ -311,15 +346,16 @@ export function MatchArenaView({
             </div>
           )}
 
-          {/* COACH'S MASTERCLASS BIG EXPLANATION (ON WRONG ANSWER) */}
+          {/* MANDATORY 2-STAGE MASTERY GATE (ON WRONG ANSWER) */}
           {isWrong && (
             <div data-testid="var-tutor-panel">
               <CoachMasterclassPanel
                 question={q}
                 selectedIndex={match.selected ?? 0}
-                twinPrompt="Rebound Shot — Apply What You Just Learned (+20 XP)"
+                twinPrompt="Solve this similar problem with new numbers to continue (+20 XP)"
                 twinSolved={twinSolved}
                 onStepCorrect={onStepCorrect}
+                onStepsProgress={setStepsDone}
                 onTwinSolved={() => {
                   setTwinSolved(true);
                   onTwinSolved(true);
@@ -329,11 +365,26 @@ export function MatchArenaView({
               <div className="mt-4 flex flex-wrap items-center justify-end gap-3">
                 <button
                   type="button"
+                  disabled={!gate.canContinue}
+                  data-testid="mastery-continue-btn"
                   onClick={onNextQuestion}
-                  className="inline-flex h-11 items-center gap-2 rounded-xl bg-emerald-500 px-6 text-sm font-semibold text-slate-950 transition-colors hover:bg-emerald-400 whitespace-nowrap"
+                  className={`inline-flex h-11 items-center gap-2 rounded-xl px-6 text-sm font-semibold transition-colors whitespace-nowrap ${
+                    gate.canContinue
+                      ? 'bg-emerald-500 text-slate-950 hover:bg-emerald-400'
+                      : 'cursor-not-allowed border border-white/10 bg-[#172430] text-slate-400'
+                  }`}
                 >
-                  <span>{isLastQuestion ? 'Final Whistle' : 'Next Possession'}</span>
-                  <ArrowRight className="h-4 w-4" aria-hidden="true" />
+                  {!gate.canContinue && <Lock className="h-4 w-4" aria-hidden="true" />}
+                  <span>
+                    {gate.canContinue
+                      ? isLastQuestion
+                        ? 'Finish Drill'
+                        : 'Next Problem'
+                      : gate.nextRequirement === 'concept_check'
+                        ? `Pass Concept Check (${gate.conceptStepsDone}/${gate.totalConceptSteps}) to Continue`
+                        : 'Solve Similar Problem to Continue'}
+                  </span>
+                  {gate.canContinue && <ArrowRight className="h-4 w-4" aria-hidden="true" />}
                 </button>
               </div>
             </div>

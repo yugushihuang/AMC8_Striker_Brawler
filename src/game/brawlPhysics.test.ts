@@ -263,4 +263,47 @@ test('Heist: Vault Breakers spawns 18,000 HP safes, applies projectile siege dam
   assert.equal(player.superCharge, 100);
 });
 
+test('all 6 game modes automatically trigger mandatory AMC 8 challenges without Star Drops or input', () => {
+  const modes = ['brawl_ball', 'gem_grab', 'bounty', 'showdown', 'heist', 'boss_fight'] as const;
+  for (const mode of modes) {
+    const world = createBrawlWorld('striker', 'Jeremy', 'playing', mode);
+    const input = createEmptyInput();
+    // Freeze actors safely away from Star Drops so we test the pure mandatory checkpoint clock
+    world.starDrop.spawnTimer = 999;
+    let triggered: string | null = null;
+    for (let i = 0; i < 650; i++) {
+      stepBrawlWorld(world, input, 1 / 30);
+      if (world.pendingMathTrigger) {
+        triggered = world.pendingMathTrigger;
+        break;
+      }
+    }
+    assert.ok(triggered !== null, `Mode "${mode}" MUST trigger a mandatory AMC 8 challenge within 20s`);
+    // Timer stays at 0 if dodged, and resets to 25s only once applyAmcPowerUp completes
+    if (triggered === 'match_checkpoint') {
+      assert.equal(world.mathCheckpointTimer, 0);
+    }
+    world.pendingMathTrigger = null;
+    applyAmcPowerUp(world, 'correct', triggered as Parameters<typeof applyAmcPowerUp>[2]);
+    assert.equal(world.mathCheckpointTimer, 25);
+  }
+});
+
+test('Showdown ends cleanly when matchTime reaches 0 and Brawl Ball Overtime is capped', () => {
+  const sd = createBrawlWorld('blitz', 'Jeremy', 'playing', 'showdown');
+  const input = createEmptyInput();
+  sd.matchTime = 0.05;
+  sd.mathCheckpointTimer = 25;
+  stepBrawlWorld(sd, input, 0.05);
+  assert.equal(sd.phase, 'gameover', 'Showdown must end when matchTime hits 0');
+
+  const bb = createBrawlWorld('striker', 'Jeremy', 'playing', 'brawl_ball');
+  bb.overtime = true;
+  bb.overtimeTimer = 0.04;
+  bb.mathCheckpointTimer = 25;
+  stepBrawlWorld(bb, input, 0.05);
+  assert.equal(bb.phase, 'gameover', 'Brawl Ball Overtime must cap and never run forever');
+});
+
+
 

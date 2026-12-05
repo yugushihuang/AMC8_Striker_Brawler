@@ -154,20 +154,20 @@ export const BRAWL_MODE_RULES: readonly BrawlModeUnlockRule[] = [
   {
     id: 'brawl_ball',
     title: 'Brawl Ball 3v3',
-    subtitle: 'Starter Pitch',
-    objective: 'First to 2 goals · Goal Shots & GK Saves powered by AMC 8',
+    subtitle: '3v3 Soccer',
+    objective: 'First team to 2 goals wins.',
     minAccuracy: 0,
     minSolved: 0,
     requiredTier: 'any',
     minDomains: 0,
-    tierBadge: 'Starter',
+    tierBadge: 'Open',
     accentColor: '#10B981',
   },
   {
     id: 'gem_grab',
-    title: 'Gem Grab Pitch',
-    subtitle: '3v3 Trophy Heist',
-    objective: 'Hold 10 Star Gems for 15s · AMC 8 drops +3 Bonus Gems',
+    title: 'Gem Grab',
+    subtitle: '3v3 Gem Hunt',
+    objective: 'Hold 10 Star Gems for 15 seconds.',
     minAccuracy: 65,
     minSolved: 3,
     requiredTier: 'any',
@@ -177,50 +177,50 @@ export const BRAWL_MODE_RULES: readonly BrawlModeUnlockRule[] = [
   },
   {
     id: 'bounty',
-    title: 'Bounty: Star Striker',
-    subtitle: '3v3 Star Hunter',
-    objective: 'KO rivals to claim overhead Star Bounties · First to 20★ wins',
+    title: 'Bounty',
+    subtitle: '3v3 Star Hunt',
+    objective: 'Collect overhead stars — first to 20★ wins.',
     minAccuracy: 70,
     minSolved: 3,
     requiredTier: 'medium_plus',
     minDomains: 2,
-    tierBadge: '#11–18+ Req',
+    tierBadge: '#11–18',
     accentColor: '#38BDF8',
   },
   {
     id: 'showdown',
     title: 'Solo Showdown',
-    subtitle: '6-Player Golden Boot',
-    objective: 'Last striker standing · Break Power Crates & outrun Poison Gas',
+    subtitle: '6-Player Arena',
+    objective: 'Last player standing wins.',
     minAccuracy: 75,
     minSolved: 6,
     requiredTier: 'medium_plus',
     minDomains: 3,
-    tierBadge: '#11–18+ Req',
+    tierBadge: '#11–18',
     accentColor: '#F59E0B',
   },
   {
     id: 'heist',
-    title: 'Heist: Vault Breakers',
-    subtitle: '3v3 Safe Siege',
-    objective: 'Smash the enemy 18k HP Trophy Safe · AMC 8 fires 4,500-DMG Barrage',
+    title: 'Heist',
+    subtitle: '3v3 Safe Battle',
+    objective: 'Break the other team’s Trophy Safe first.',
     minAccuracy: 75,
     minSolved: 3,
     requiredTier: 'hard_only',
     minDomains: 4,
-    tierBadge: '#19–25 HR Req',
+    tierBadge: '#19–25',
     accentColor: '#F97316',
   },
   {
     id: 'boss_fight',
-    title: 'Boss Fight: Robo-Keeper',
-    subtitle: '3v1 Honor Roll Raid',
-    objective: 'Defeat 24,000 HP Mech Boss · AMC 8 shatters Phase Shields',
+    title: 'Boss Fight',
+    subtitle: '3v1 Robo-Keeper',
+    objective: 'Team up to defeat the Robo-Keeper.',
     minAccuracy: 80,
     minSolved: 6,
     requiredTier: 'hard_only',
     minDomains: 5,
-    tierBadge: '#19–25 + All 5 Topics',
+    tierBadge: '#19–25',
     accentColor: '#F43F5E',
   },
 ] as const;
@@ -288,6 +288,56 @@ export interface MatchSession {
   timeLeft: number;
 }
 
+export interface MasteryGateState {
+  required: boolean;
+  conceptStepsDone: number;
+  totalConceptSteps: number;
+  conceptPassed: boolean;
+  similarProblemPassed: boolean;
+  canContinue: boolean;
+  nextRequirement: 'done' | 'concept_check' | 'similar_problem';
+}
+
+export function evaluateMasteryGate(
+  isWrong: boolean,
+  conceptStepsDone: number,
+  totalConceptSteps: number,
+  similarProblemPassed: boolean
+): MasteryGateState {
+  const safeTotal = Math.max(1, totalConceptSteps);
+  const safeDone = Math.max(0, Math.min(safeTotal, conceptStepsDone));
+
+  if (!isWrong) {
+    return {
+      required: false,
+      conceptStepsDone: safeDone,
+      totalConceptSteps: safeTotal,
+      conceptPassed: true,
+      similarProblemPassed: true,
+      canContinue: true,
+      nextRequirement: 'done',
+    };
+  }
+
+  const conceptPassed = safeDone >= safeTotal;
+  const canContinue = conceptPassed && similarProblemPassed;
+  const nextRequirement: MasteryGateState['nextRequirement'] = !conceptPassed
+    ? 'concept_check'
+    : !similarProblemPassed
+      ? 'similar_problem'
+      : 'done';
+
+  return {
+    required: true,
+    conceptStepsDone: safeDone,
+    totalConceptSteps: safeTotal,
+    conceptPassed,
+    similarProblemPassed,
+    canContinue,
+    nextRequirement,
+  };
+}
+
 export const STORAGE_KEY = 'striker_amc8_v1';
 
 export const RANKS: readonly RankTier[] = [
@@ -316,8 +366,8 @@ export const OPPONENTS: readonly string[] = [
 ] as const;
 
 export const DEFAULT_PLAYER_STATE: PlayerState = {
-  name: 'Striker',
-  num: 10,
+  name: 'Jeremy',
+  num: 19,
   xp: 0,
   goals: 0,
   attempts: 0,
@@ -351,9 +401,20 @@ export function sanitizeLoadedState(parsed: unknown): PlayerState {
     : [];
   const mergedModes: BrawlGameMode[] = Array.from(new Set<BrawlGameMode>(['brawl_ball', ...rawModes]));
 
+  const isLegacyDefault = raw.name === 'Striker' && raw.num === 10;
   const loaded: PlayerState = {
-    name: typeof raw.name === 'string' && raw.name.trim() ? raw.name.trim().slice(0, 16) : base.name,
-    num: typeof raw.num === 'number' && Number.isInteger(raw.num) && raw.num >= 1 && raw.num <= 99 ? raw.num : base.num,
+    name:
+      !isLegacyDefault && typeof raw.name === 'string' && raw.name.trim()
+        ? raw.name.trim().slice(0, 16)
+        : base.name,
+    num:
+      !isLegacyDefault &&
+      typeof raw.num === 'number' &&
+      Number.isInteger(raw.num) &&
+      raw.num >= 1 &&
+      raw.num <= 99
+        ? raw.num
+        : base.num,
     xp: typeof raw.xp === 'number' && raw.xp >= 0 ? Math.floor(raw.xp) : base.xp,
     goals: typeof raw.goals === 'number' && raw.goals >= 0 ? Math.floor(raw.goals) : base.goals,
     attempts: typeof raw.attempts === 'number' && raw.attempts >= 0 ? Math.floor(raw.attempts) : base.attempts,

@@ -4,6 +4,7 @@ import {
   Flame,
   Gem,
   Lock,
+  LogOut,
   Map,
   Pause,
   Play,
@@ -34,6 +35,8 @@ import {
   BrawlWorld,
   GEMS_TO_WIN,
   InputState,
+  MATH_CHECKPOINT_INTERVAL,
+  MATH_FIRST_CHECKPOINT,
   MathTriggerReason,
   PASSIVE_SUPER_CAP,
 } from '../game/brawlTypes';
@@ -66,7 +69,9 @@ interface BrawlBallArenaProps {
   soundEnabled: boolean;
   autostart: boolean;
   trainingOpen: boolean;
+  exitToArenaSeq: number;
   onToggleSound: () => void;
+  onSwitchPlayer: () => void;
   onOpenTraining: (tab?: 'syllabus' | 'drills' | 'vault' | 'playbook' | 'trophies') => void;
   onStartTierDrill: (requiredTier: UnlockTierRequirement) => void;
   onDismissUnlockBanner: () => void;
@@ -76,10 +81,10 @@ interface BrawlBallArenaProps {
   onMatchGoalBonus: (won: boolean, blueScore: number) => void;
 }
 
-const TRACK_OPTIONS: Array<{ id: CoachDifficultyTrack; label: string; sub: string }> = [
-  { id: 'syllabus', label: 'Coach Syllabus ↑', sub: 'Auto-Escalates' },
-  { id: 'medium', label: 'Push #11–18', sub: 'Mid-Tier (2× XP)' },
-  { id: 'hard', label: 'Honor Roll #19–25', sub: 'Boss Tier (3× XP)' },
+const TRACK_OPTIONS: Array<{ id: CoachDifficultyTrack; label: string }> = [
+  { id: 'syllabus', label: 'Coach Plan' },
+  { id: 'medium', label: '#11–18 Core' },
+  { id: 'hard', label: '#19–25 Challenge' },
 ];
 
 const MODE_CTA_LABEL: Record<BrawlGameMode, string> = {
@@ -89,21 +94,6 @@ const MODE_CTA_LABEL: Record<BrawlGameMode, string> = {
   showdown: 'PLAY SHOWDOWN',
   heist: 'PLAY HEIST',
   boss_fight: 'FIGHT ROBO-KEEPER',
-};
-
-const MODE_RULES_COPY: Record<BrawlGameMode, string> = {
-  brawl_ball:
-    'Solve AMC 8 problems to bury Goal Shots, make Clutch GK Saves, and break the 75% Super Cap!',
-  gem_grab:
-    'Grab Star Gems from the center mine & hold 10 for 15s. AMC 8 Star Drops award +3 Bonus Gems & 100% Super!',
-  bounty:
-    'KO rivals to steal their overhead ★ Bounties (first to 20★ wins). AMC 8 Star Drops award +3★ & Shield!',
-  showdown:
-    '6-Brawler Free-For-All! Smash Power-Cube Crates, outrun the Poison Storm, and solve AMC 8 for +3 Power Cubes!',
-  heist:
-    'Smash the enemy 18,000 HP Armored Trophy Safe! AMC 8 Star Drops fire a 4,500-DMG Cannon Barrage + Safe Repair!',
-  boss_fight:
-    '3v1 Raid against 24,000 HP Robo-Keeper! Solve AMC 8 at 70% & 35% HP to fire 3,200-DMG Orbital Strikes!',
 };
 
 function ModeIcon({ mode, className }: { mode: BrawlGameMode; className?: string }) {
@@ -116,7 +106,7 @@ function ModeIcon({ mode, className }: { mode: BrawlGameMode; className?: string
 }
 
 function hudSignature(s: BrawlHudSnapshot): string {
-  return `${s.mode}|${s.phase}|${s.blueScore}|${s.redScore}|${s.matchTime}|${s.overtime ? 1 : 0}|${s.hp}|${s.ammo}|${s.superCharge}|${s.hypercharged ? 1 : 0}|${s.playerAlive ? 1 : 0}|${s.respawnSeconds}|${s.hasBall ? 1 : 0}|${s.starDropReady ? 1 : 0}|${s.blueGems}|${s.redGems}|${s.gemCountdownTeam ?? ''}|${s.gemCountdownSeconds}|${s.aliveCount}|${s.playerCubes}|${s.blueSafeHp}|${s.redSafeHp}|${s.bossHp}|${s.bossPhase}|${s.goalBannerText ?? ''}`;
+  return `${s.mode}|${s.phase}|${s.blueScore}|${s.redScore}|${s.matchTime}|${s.nextMathSeconds}|${s.overtime ? 1 : 0}|${s.hp}|${s.ammo}|${s.superCharge}|${s.hypercharged ? 1 : 0}|${s.playerAlive ? 1 : 0}|${s.respawnSeconds}|${s.hasBall ? 1 : 0}|${s.starDropReady ? 1 : 0}|${s.blueGems}|${s.redGems}|${s.gemCountdownTeam ?? ''}|${s.gemCountdownSeconds}|${s.aliveCount}|${s.playerCubes}|${s.blueSafeHp}|${s.redSafeHp}|${s.bossHp}|${s.bossPhase}|${s.goalBannerText ?? ''}`;
 }
 
 export function BrawlBallArena({
@@ -133,7 +123,9 @@ export function BrawlBallArena({
   soundEnabled,
   autostart,
   trainingOpen,
+  exitToArenaSeq,
   onToggleSound,
+  onSwitchPlayer,
   onOpenTraining,
   onStartTierDrill,
   onDismissUnlockBanner,
@@ -150,6 +142,7 @@ export function BrawlBallArena({
   const activeMathReasonRef = useRef<MathTriggerReason>('star_drop');
   const lastMathIdRef = useRef<string | null>(null);
   const matchEndReportedRef = useRef(false);
+  const carriedMathTimerRef = useRef<number>(MATH_FIRST_CHECKPOINT);
 
   // Refs decoupled from 60Hz loop
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -214,11 +207,25 @@ export function BrawlBallArena({
     inp.superBufferTimer = 0;
   }, []);
 
+  const preserveMathTimer = useCallback(() => {
+    const cur = worldRef.current;
+    if (cur.phase === 'playing' || cur.phase === 'paused' || cur.phase === 'math' || cur.phase === 'gameover') {
+      carriedMathTimerRef.current = Math.max(2, Math.min(MATH_CHECKPOINT_INTERVAL, cur.mathCheckpointTimer));
+    }
+  }, []);
+
   const startNewMatch = useCallback(
     (brawlerOverride?: BrawlerId, modeOverride?: BrawlGameMode) => {
+      preserveMathTimer();
       const bId = brawlerOverride ?? brawlerRef.current;
       const mId = modeOverride ?? modeRef.current;
-      const fresh = createBrawlWorld(bId, playerNameRef.current, 'playing', mId);
+      const fresh = createBrawlWorld(
+        bId,
+        playerNameRef.current,
+        'playing',
+        mId,
+        carriedMathTimerRef.current
+      );
       worldRef.current = fresh;
       matchEndReportedRef.current = false;
       clearInputs();
@@ -230,10 +237,11 @@ export function BrawlBallArena({
       }
       playTone('whistle', soundRef.current);
     },
-    [clearInputs, syncBodyState]
+    [clearInputs, preserveMathTimer, syncBodyState]
   );
 
   const openTitleScreen = useCallback(() => {
+    preserveMathTimer();
     const demo = createBrawlWorld(brawlerRef.current, playerNameRef.current, 'title', modeRef.current);
     worldRef.current = demo;
     matchEndReportedRef.current = false;
@@ -241,7 +249,15 @@ export function BrawlBallArena({
     setActiveMathQ(null);
     syncBodyState('title');
     setHud(extractHudSnapshot(demo));
-  }, [clearInputs, syncBodyState]);
+  }, [clearInputs, preserveMathTimer, syncBodyState]);
+
+  const prevExitSeqRef = useRef(exitToArenaSeq);
+  useEffect(() => {
+    if (exitToArenaSeq !== prevExitSeqRef.current) {
+      prevExitSeqRef.current = exitToArenaSeq;
+      openTitleScreen();
+    }
+  }, [exitToArenaSeq, openTitleScreen]);
 
   const togglePause = useCallback(() => {
     const w = worldRef.current;
@@ -288,6 +304,7 @@ export function BrawlBallArena({
     (outcome: 'correct' | 'comeback' | 'miss') => {
       const w = worldRef.current;
       applyAmcPowerUp(w, outcome, activeMathReasonRef.current);
+      carriedMathTimerRef.current = MATH_CHECKPOINT_INTERVAL;
       w.phase = 'playing';
       clearInputs();
       setActiveMathQ(null);
@@ -480,7 +497,14 @@ export function BrawlBallArena({
 
     const onBlur = () => clearInputs();
     const onVisibility = () => {
-      if (document.hidden) clearInputs();
+      if (document.hidden) {
+        clearInputs();
+        if (worldRef.current.phase === 'playing') {
+          worldRef.current.phase = 'paused';
+          syncBodyState('paused');
+          setHud(extractHudSnapshot(worldRef.current));
+        }
+      }
     };
 
     window.addEventListener('keydown', onKeyDown);
@@ -552,25 +576,29 @@ export function BrawlBallArena({
               'linear-gradient(100deg, rgba(6, 12, 18, 0.94) 0%, rgba(8, 16, 24, 0.86) 54%, rgba(6, 12, 18, 0.72) 100%)',
           }}
         >
-          {/* Top Bar: Jersey + AMC 8 Accuracy + Honor Roll Readiness */}
+          {/* Clean Top Bar: Player Chip + Stats + Sound */}
           <div className="flex items-center justify-between gap-4">
-            <div className="flex flex-wrap items-center gap-2.5 text-sm font-semibold text-slate-200">
-              <span className="font-mono text-amber-400 tabular-nums">#{playerNum}</span>
-              <span>{playerName}</span>
-              <span className="text-slate-500" aria-hidden="true">·</span>
-              <span className="font-mono text-amber-300 tabular-nums">
-                Accuracy: {accuracyPct}%
-              </span>
-              <span className="text-slate-500" aria-hidden="true">·</span>
-              <span className="font-mono text-emerald-300 tabular-nums">
-                AMC 8 Proj: {projectedHonorRoll}/25
-              </span>
-              <span className="text-slate-500" aria-hidden="true">·</span>
-              <span className="font-mono text-sky-300 tabular-nums">
-                {solvedIds.length}/{QUESTIONS.length} Mastered
-              </span>
-              <span className="hidden text-slate-500 md:inline" aria-hidden="true">·</span>
-              <span className="hidden font-mono text-slate-400 tabular-nums md:inline">{playerXp} XP</span>
+            <div className="flex flex-wrap items-center gap-3 text-sm font-semibold text-slate-200">
+              <button
+                type="button"
+                onClick={onSwitchPlayer}
+                title="Switch Player"
+                className="inline-flex items-center gap-2 rounded-xl border border-white/12 bg-[#0D1720] py-1 pr-3 pl-1 text-left transition-colors hover:border-amber-400"
+              >
+                <img
+                  src="/src/assets/images/jeremy_warriors_19_1796439062840.jpg"
+                  alt=""
+                  referrerPolicy="no-referrer"
+                  className="h-8 w-8 rounded-lg object-cover object-top"
+                />
+                <span className="font-mono text-amber-400 tabular-nums">#{playerNum}</span>
+                <span className="text-white">{playerName}</span>
+              </button>
+              <span className="font-mono text-amber-300 tabular-nums">{accuracyPct}% Acc</span>
+              <span className="text-slate-600" aria-hidden="true">·</span>
+              <span className="font-mono text-emerald-300 tabular-nums">{projectedHonorRoll}/25 AMC 8</span>
+              <span className="hidden text-slate-600 sm:inline" aria-hidden="true">·</span>
+              <span className="hidden font-mono text-slate-400 tabular-nums sm:inline">{playerXp} XP</span>
             </div>
 
             <button
@@ -581,7 +609,7 @@ export function BrawlBallArena({
                 onToggleSound();
               }}
               aria-label={soundEnabled ? 'Mute sound' : 'Unmute sound'}
-              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border-2 border-slate-700 bg-[#0D1720] text-slate-200 transition-colors hover:border-amber-400"
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-slate-700 bg-[#0D1720] text-slate-200 transition-colors hover:border-amber-400"
             >
               {soundEnabled ? (
                 <Volume2 className="h-4 w-4 text-emerald-400" aria-hidden="true" />
@@ -626,69 +654,53 @@ export function BrawlBallArena({
             </div>
           )}
 
-          {/* Main 2-Column Lobby: Left (Title + Brawler + Coach Syllabus Escalator + Start) | Right (6 Tier-Gated Brawl Modes) */}
+          {/* Main 2-Column Lobby */}
           <div className="mx-auto my-auto grid w-full max-w-[1320px] grid-cols-1 items-center gap-6 py-2 lg:grid-cols-12">
             {/* Left Column */}
             <div className="lg:col-span-5">
               <svg
-                viewBox="0 0 560 112"
-                className="w-full max-w-[460px]"
+                viewBox="0 0 480 96"
+                className="w-full max-w-[400px]"
                 role="img"
-                aria-label="STRIKER BRAWL — AMC 8 Honor Roll"
+                aria-label="STRIKER AMC 8"
               >
                 <path
-                  d="M42 10 L74 20 L70 66 L42 92 L14 66 L10 20 Z"
+                  d="M42 8 L74 18 L70 64 L42 90 L14 64 L10 18 Z"
                   fill="#F59E0B"
                   stroke="#090D12"
                   strokeWidth="5"
                   strokeLinejoin="round"
                 />
                 <path
-                  d="M42 19 L64 26 L61 61 L42 80 L23 61 L20 26 Z"
+                  d="M42 17 L64 24 L61 59 L42 78 L23 59 L20 24 Z"
                   fill="#10B981"
                   stroke="#090D12"
                   strokeWidth="3"
                   strokeLinejoin="round"
                 />
-                <circle cx="42" cy="49" r="14" fill="#FFFFFF" stroke="#090D12" strokeWidth="3" />
-                <circle cx="42" cy="49" r="5" fill="#0F172A" />
+                <circle cx="42" cy="47" r="14" fill="#FFFFFF" stroke="#090D12" strokeWidth="3" />
+                <circle cx="42" cy="47" r="5" fill="#0F172A" />
 
                 <text
                   x="92"
-                  y="56"
+                  y="66"
                   fill="#FFFFFF"
                   stroke="#090D12"
                   strokeWidth="7"
                   style={{
                     fontFamily: '"Barlow Condensed", sans-serif',
-                    fontSize: '52px',
+                    fontSize: '58px',
                     fontWeight: 700,
                     paintOrder: 'stroke fill',
                     letterSpacing: '1px',
                   }}
                 >
-                  STRIKER BRAWL
-                </text>
-                <text
-                  x="94"
-                  y="90"
-                  fill="#FDE047"
-                  stroke="#090D12"
-                  strokeWidth="5"
-                  style={{
-                    fontFamily: '"Barlow Condensed", sans-serif',
-                    fontSize: '23px',
-                    fontWeight: 700,
-                    paintOrder: 'stroke fill',
-                    letterSpacing: '1.4px',
-                  }}
-                >
-                  6 BRAWL MODES · AMC 8 SYLLABUS LADDER
+                  STRIKER AMC 8
                 </text>
               </svg>
 
               {/* 3 Playable Brawler Cards */}
-              <div className="mt-3 grid grid-cols-3 gap-2" role="radiogroup" aria-label="Choose your soccer brawler">
+              <div className="mt-4 grid grid-cols-3 gap-2" role="radiogroup" aria-label="Choose your soccer brawler">
                 {BRAWLER_LIST.map((b) => {
                   const active = selectedBrawler === b.id;
                   return (
@@ -722,11 +734,11 @@ export function BrawlBallArena({
                 })}
               </div>
 
-              {/* Anti-Warm-Up-Camping Coach Syllabus Escalator (No manual Stay-on-Warm-Up toggle!) */}
+              {/* Clean Track Picker */}
               <div
                 className="mt-3 grid grid-cols-3 gap-1.5 rounded-xl border border-slate-700/80 bg-[#0D1720]/95 p-1"
                 role="radiogroup"
-                aria-label="AMC 8 syllabus challenge track"
+                aria-label="AMC 8 difficulty track"
               >
                 {TRACK_OPTIONS.map((opt) => {
                   const active = coachTrack === opt.id;
@@ -737,55 +749,42 @@ export function BrawlBallArena({
                       role="radio"
                       aria-checked={active}
                       onClick={() => setCoachTrack(opt.id)}
-                      className={`rounded-lg px-2 py-1.5 text-center transition-colors ${
+                      className={`rounded-lg px-2 py-2 text-center font-mono text-xs font-bold transition-colors whitespace-nowrap ${
                         active
                           ? 'bg-emerald-500 text-slate-950'
                           : 'text-slate-300 hover:bg-white/5 hover:text-white'
                       }`}
                     >
-                      <p className="font-mono text-xs font-bold leading-tight">{opt.label}</p>
-                      <p className={`text-[10px] font-medium ${active ? 'text-slate-900' : 'text-slate-400'}`}>
-                        {opt.sub}
-                      </p>
+                      {opt.label}
                     </button>
                   );
                 })}
               </div>
 
-              {/* Systematic Next AMC 8 Syllabus Mission Card */}
+              {/* Next Topic Card */}
               <div
-                className="mt-3 rounded-xl border border-emerald-400/30 bg-[#0E1B24]/95 p-3"
+                className="mt-3 rounded-xl border border-emerald-400/25 bg-[#0E1B24]/95 p-3.5"
                 data-testid="next-syllabus-mission"
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className="font-mono text-[11px] font-bold uppercase tracking-wider text-emerald-300">
-                    Next AMC 8 Syllabus Mission
-                  </span>
-                  <span className="font-mono text-[11px] text-slate-300 tabular-nums">
-                    {syllabus.clearedUnits}/{syllabus.totalUnits} Units · {syllabus.domainsCovered}/5 Topics
+                  <span className="text-xs font-semibold text-emerald-300">Up Next</span>
+                  <span className="font-mono text-xs text-slate-400 tabular-nums">
+                    {syllabus.clearedUnits}/{syllabus.totalUnits} Units
                   </span>
                 </div>
                 <div className="mt-1 flex items-center justify-between gap-2">
-                  <div>
-                    <p className="text-sm font-bold text-white">
-                      {syllabus.nextMission.topic} ·{' '}
-                      <span className="text-amber-300">{syllabus.nextMission.stageLabel}</span>
-                    </p>
-                    <p className="text-[11px] text-slate-400">{syllabus.nextMission.keySkills}</p>
-                  </div>
+                  <p className="text-sm font-bold text-white">
+                    {syllabus.nextMission.topic} ·{' '}
+                    <span className="text-amber-300">{syllabus.nextMission.stageLabel}</span>
+                  </p>
                   <span className="font-mono text-xs font-bold text-sky-300 tabular-nums whitespace-nowrap">
                     {syllabus.nextMission.solvedCount}/{syllabus.nextMission.targetCount}
                   </span>
                 </div>
               </div>
 
-              <p className="mt-2.5 text-xs font-medium leading-relaxed text-slate-300">
-                <span className="font-semibold text-amber-300">Active Mode:</span>{' '}
-                {MODE_RULES_COPY[selectedMode]}
-              </p>
-
-              {/* Primary Start CTA + Systematic Syllabus Hub Action */}
-              <div className="mt-4 flex flex-wrap items-center gap-2.5">
+              {/* Primary Start CTA + Study Map */}
+              <div className="mt-5 flex flex-wrap items-center gap-3">
                 <button
                   type="button"
                   data-start="true"
@@ -799,30 +798,25 @@ export function BrawlBallArena({
                 <button
                   type="button"
                   onClick={() => onOpenTraining('syllabus')}
-                  className="inline-flex h-12 items-center gap-2 rounded-xl border-2 border-emerald-500/50 bg-[#13212E] px-4 text-xs font-bold text-emerald-200 transition-colors hover:border-emerald-400 hover:text-white whitespace-nowrap"
+                  className="inline-flex h-12 items-center gap-2 rounded-xl border border-emerald-500/50 bg-[#13212E] px-4 text-sm font-bold text-emerald-200 transition-colors hover:border-emerald-400 hover:text-white whitespace-nowrap"
                 >
                   <Map className="h-4 w-4 text-emerald-400" aria-hidden="true" />
                   <span>
-                    AMC 8 Syllabus Map ({QUESTIONS.length} Qs{missedIds.length > 0 ? ` · ${missedIds.length} VAR` : ''})
+                    Study Map{missedIds.length > 0 ? ` (${missedIds.length})` : ''}
                   </span>
                 </button>
               </div>
             </div>
 
-            {/* Right Column: 6 Unlockable Brawl Stars Modes (Tier-Gated & Syllabus-Driven Locker) */}
+            {/* Right Column: 6 Game Modes */}
             <div
               className="rounded-2xl border border-white/12 bg-[#0D1720]/95 p-4 lg:col-span-7"
               data-testid="brawl-mode-locker"
             >
-              <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-white/10 pb-2.5">
-                <div>
-                  <h2 className="font-display text-2xl font-bold tracking-wide text-white">
-                    Brawl Stars Mode Locker (6 Games)
-                  </h2>
-                  <p className="text-xs text-slate-400">
-                    Higher modes require #11–18 &amp; #19–25 Honor Roll mastery — no Warm-Up farming!
-                  </p>
-                </div>
+              <div className="flex items-baseline justify-between gap-2 border-b border-white/10 pb-2.5">
+                <h2 className="font-display text-2xl font-bold tracking-wide text-white">
+                  Game Modes
+                </h2>
                 <span className="font-mono text-xs font-bold text-emerald-300 tabular-nums">
                   {modeStatuses.filter((m) => m.unlocked).length} / {modeStatuses.length} Unlocked
                 </span>
@@ -841,13 +835,6 @@ export function BrawlBallArena({
                       ? Math.min(100, Math.round((status.currentSolved / rule.minSolved) * 100))
                       : 100;
 
-                  const trainLabel =
-                    rule.requiredTier === 'hard_only'
-                      ? 'Train #19–25 HR to Unlock'
-                      : rule.requiredTier === 'medium_plus'
-                        ? 'Train #11–18 Core to Unlock'
-                        : 'Train Next Mission';
-
                   return (
                     <div
                       key={rule.id}
@@ -862,7 +849,7 @@ export function BrawlBallArena({
                       }`}
                     >
                       <div>
-                        <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-center justify-between gap-2">
                           <div className="flex items-center gap-2">
                             <span
                               className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-black/40 text-slate-950"
@@ -874,52 +861,47 @@ export function BrawlBallArena({
                                 <Lock className="h-3.5 w-3.5 text-slate-300" aria-hidden="true" />
                               )}
                             </span>
-                            <div>
-                              <p className="font-display text-base font-bold leading-tight text-white">
-                                {rule.title}
-                              </p>
-                              <p className="text-[11px] text-slate-400">{rule.subtitle}</p>
-                            </div>
+                            <p className="font-display text-lg font-bold leading-tight text-white">
+                              {rule.title}
+                            </p>
                           </div>
-                          <span
-                            className={`font-mono text-[10px] font-bold whitespace-nowrap ${
-                              unlocked ? 'text-emerald-300' : 'text-amber-300'
-                            }`}
-                          >
-                            {unlocked ? 'OPEN' : rule.tierBadge}
-                          </span>
+                          {unlocked && isSelected && (
+                            <span className="font-mono text-[10px] font-bold text-amber-300">
+                              READY
+                            </span>
+                          )}
                         </div>
 
-                        <p className="mt-1.5 text-[11px] leading-snug text-slate-300">
+                        <p className="mt-1.5 text-xs leading-snug text-slate-300">
                           {rule.objective}
                         </p>
                       </div>
 
                       {unlocked ? (
-                        <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-white/10 pt-2">
-                          <span className="font-mono text-[11px] font-semibold text-emerald-300">
-                            {isSelected ? 'Selected' : 'Unlocked'}
-                          </span>
+                        <div className="mt-3 flex items-center justify-end gap-2 border-t border-white/10 pt-2">
                           <button
                             type="button"
                             onClick={(e) => {
                               e.stopPropagation();
                               handleSelectMode(rule.id);
+                              if (isSelected) {
+                                startNewMatch(undefined, rule.id);
+                              }
                             }}
-                            className={`rounded-lg px-2.5 py-1 text-[11px] font-bold whitespace-nowrap ${
+                            className={`rounded-lg px-3 py-1 text-xs font-bold whitespace-nowrap ${
                               isSelected
-                                ? 'bg-amber-400 text-slate-950'
+                                ? 'bg-amber-400 text-slate-950 hover:bg-amber-300'
                                 : 'border border-white/15 bg-[#172634] text-slate-100 hover:border-amber-400'
                             }`}
                           >
-                            {isSelected ? 'Active Mode' : 'Select Mode'}
+                            {isSelected ? 'Play Now' : 'Select'}
                           </button>
                         </div>
                       ) : (
                         <div className="mt-2.5 space-y-1.5 border-t border-white/10 pt-2">
-                          <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] font-mono tabular-nums">
+                          <div className="flex flex-wrap items-center justify-between gap-1 font-mono text-[11px] tabular-nums">
                             <span className={status.accuracyMet ? 'text-emerald-300' : 'text-amber-300'}>
-                              Acc {status.currentAccuracy}%/{rule.minAccuracy}%
+                              {status.currentAccuracy}%/{rule.minAccuracy}%
                             </span>
                             <span className={status.solvedMet ? 'text-emerald-300' : 'text-sky-300'}>
                               {status.tierSolvedLabel} {status.currentSolved}/{rule.minSolved}
@@ -947,9 +929,9 @@ export function BrawlBallArena({
                           <button
                             type="button"
                             onClick={() => onStartTierDrill(rule.requiredTier)}
-                            className="w-full rounded-lg border border-amber-400/40 bg-amber-400/15 py-1 text-[11px] font-semibold text-amber-200 hover:bg-amber-400/25"
+                            className="w-full rounded-lg border border-amber-400/35 bg-amber-400/12 py-1 text-xs font-semibold text-amber-200 hover:bg-amber-400/20"
                           >
-                            {trainLabel}
+                            Practice to Unlock
                           </button>
                         </div>
                       )}
@@ -960,13 +942,7 @@ export function BrawlBallArena({
             </div>
           </div>
 
-          {/* Flat Borderless Control Hint in Bottom Safe Margin */}
-          <div className="flex flex-wrap items-center justify-between gap-3 text-xs font-medium text-slate-300">
-            <span>
-              WASD / Arrows Move · Left Click Shoot / Kick · Space / Right Click Super · Q AMC 8 Power-Up · P Pause
-            </span>
-            <span className="text-slate-400">Wrong Answers Trigger Full Coach&apos;s Masterclass Breakdown</span>
-          </div>
+          <div aria-hidden="true" className="h-2" />
         </div>
       )}
 
@@ -1158,15 +1134,16 @@ export function BrawlBallArena({
                   e.currentTarget.blur();
                   triggerMathPowerUp();
                 }}
-                aria-label="AMC 8 Power-Up challenge"
-                className={`inline-flex h-10 items-center gap-1.5 rounded-lg border-2 px-3 font-display text-sm font-bold tracking-wide transition-colors whitespace-nowrap ${
-                  hud.starDropReady
+                data-testid="hud-amc-btn"
+                aria-label={`AMC 8 Power-Up challenge, next check in ${hud.nextMathSeconds} seconds`}
+                className={`inline-flex h-10 min-w-[146px] items-center justify-center gap-1.5 rounded-lg border-2 px-3 font-display text-sm font-bold tracking-wide tabular-nums transition-colors whitespace-nowrap ${
+                  hud.starDropReady || hud.nextMathSeconds <= 5
                     ? 'border-amber-300 bg-amber-400 text-slate-950'
                     : 'border-[#090D12] bg-[#13212E] text-amber-300 hover:border-amber-400'
                 }`}
               >
-                <Sparkles className="h-4 w-4" aria-hidden="true" />
-                <span>AMC 8 [Q]</span>
+                <Sparkles className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>AMC 8 · {hud.nextMathSeconds}s [Q]</span>
               </button>
 
               <button
@@ -1210,6 +1187,21 @@ export function BrawlBallArena({
                 className="flex h-10 w-10 items-center justify-center rounded-lg border-2 border-[#090D12] bg-[#13212E] text-slate-200 hover:border-slate-500"
               >
                 <RotateCcw className="h-4 w-4" aria-hidden="true" />
+              </button>
+
+              <button
+                type="button"
+                tabIndex={-1}
+                data-testid="hud-exit-btn"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  openTitleScreen();
+                }}
+                aria-label="Exit game mode to Arena"
+                className="inline-flex h-10 items-center gap-1.5 rounded-lg border-2 border-[#090D12] bg-[#13212E] px-3 text-xs font-bold text-slate-200 transition-colors hover:border-rose-400 hover:text-white whitespace-nowrap"
+              >
+                <LogOut className="h-4 w-4 text-rose-400" aria-hidden="true" />
+                <span>Exit</span>
               </button>
             </div>
           </div>
@@ -1348,7 +1340,11 @@ export function BrawlBallArena({
                         : `BOSS HP: ${hud.bossHp.toLocaleString()}`}
             </p>
 
-            <div className="mt-6 flex flex-col gap-2.5">
+            <p className="mt-3 rounded-lg border border-white/10 bg-[#0D161F] px-3 py-2 font-mono text-[11px] text-slate-300">
+              WASD Move · Click Shoot/Kick · Space Super · Q AMC 8
+            </p>
+
+            <div className="mt-5 flex flex-col gap-2.5">
               <button
                 type="button"
                 onClick={togglePause}
@@ -1368,14 +1364,16 @@ export function BrawlBallArena({
                 onClick={() => onOpenTraining('syllabus')}
                 className="inline-flex h-11 items-center justify-center rounded-xl border border-white/15 bg-[#172430] text-sm font-semibold text-amber-300 hover:border-amber-400/50"
               >
-                AMC 8 Syllabus Hub
+                Study Map
               </button>
               <button
                 type="button"
+                data-testid="pause-exit-btn"
                 onClick={openTitleScreen}
-                className="inline-flex h-11 items-center justify-center rounded-xl border border-white/10 bg-[#0E1822] text-sm font-semibold text-slate-300 hover:text-white"
+                className="inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-rose-400/35 bg-rose-500/10 text-sm font-semibold text-rose-200 hover:border-rose-400 hover:text-white"
               >
-                Mode Locker &amp; Title
+                <LogOut className="h-4 w-4" aria-hidden="true" />
+                <span>Exit Game Mode</span>
               </button>
             </div>
           </div>
@@ -1401,8 +1399,8 @@ export function BrawlBallArena({
             </h2>
             <p className="mt-1 text-sm text-slate-300">
               {hud.winner === 'blue'
-                ? 'Championship win! Keep clearing #11–18 and #19–25 syllabus units to unlock all 6 Brawl modes.'
-                : 'Tough match! Use AMC 8 Star Drops and study Coach’s Big Explanations to power up!'}
+                ? 'Awesome win! Keep solving AMC 8 problems to unlock even more game modes.'
+                : 'Good fight! Power up with AMC 8 challenges and come back stronger!'}
             </p>
 
             <div className="mt-5 inline-block rounded-xl border border-amber-400/40 bg-[#0B1218] px-7 py-2.5 font-mono text-3xl font-bold tracking-wider text-white tabular-nums">
@@ -1469,10 +1467,12 @@ export function BrawlBallArena({
               </button>
               <button
                 type="button"
+                data-testid="gameover-exit-btn"
                 onClick={openTitleScreen}
-                className="inline-flex h-12 items-center rounded-xl border border-white/15 bg-[#172430] px-5 text-sm font-semibold text-slate-200 hover:text-white"
+                className="inline-flex h-12 items-center gap-2 rounded-xl border border-white/15 bg-[#172430] px-5 text-sm font-semibold text-slate-200 hover:text-white"
               >
-                Mode Locker
+                <LogOut className="h-4 w-4" aria-hidden="true" />
+                <span>Exit to Arena</span>
               </button>
             </div>
           </div>

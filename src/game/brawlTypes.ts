@@ -7,6 +7,7 @@ export type MathTriggerReason =
   | 'clutch_save'
   | 'star_drop'
   | 'manual_super'
+  | 'match_checkpoint'
   | 'gem_vault'
   | 'bounty_star'
   | 'showdown_crate'
@@ -273,6 +274,7 @@ export interface BrawlHudSnapshot {
   kos: number;
   damageDealt: number;
   mathSolvedInMatch: number;
+  nextMathSeconds: number;
   clutchSavesLeft: number;
   // Gem Grab state
   blueGems: number;
@@ -306,6 +308,7 @@ export interface BrawlWorld {
   redScore: number;
   goalsToWin: number;
   matchTime: number;
+  overtimeTimer: number;
   elapsedTime: number;
   overtime: boolean;
   goalFreezeTimer: number;
@@ -325,6 +328,13 @@ export interface BrawlWorld {
   gemSpawnTimer: number;
   gemCountdownTeam: Team | null;
   gemCountdownTimer: number;
+  gemVault5Triggered: boolean;
+  gemVault10Triggered: boolean;
+  bountySurge6Triggered: boolean;
+  bountySurge14Triggered: boolean;
+  showdownFinal3Triggered: boolean;
+  heistShield65Triggered: boolean;
+  heistShield30Triggered: boolean;
   stormInset: number; // Solo Showdown poison cloud margin (px from each edge)
   showdownRank: number;
   // Heist safes
@@ -338,6 +348,7 @@ export interface BrawlWorld {
   playerKos: number;
   playerDamageDealt: number;
   mathSolvedInMatch: number;
+  mathCheckpointTimer: number;
   clutchSavesLeft: number;
   attackTokens: number;
   pendingSounds: SoundEvent[];
@@ -349,6 +360,9 @@ export const ARENA_HEIGHT = 860;
 export const GOAL_HEIGHT = 240;
 export const GOAL_DEPTH = 64;
 export const MATCH_DURATION = 120; // 2:00 Brawl Ball regulation
+export const OVERTIME_MAX_DURATION = 45; // Cap sudden-death overtime so matches never loop forever
+export const MATH_FIRST_CHECKPOINT = 18; // First mandatory AMC 8 checkpoint in any game mode (seconds)
+export const MATH_CHECKPOINT_INTERVAL = 25; // Recurring mandatory AMC 8 checkpoint interval (seconds)
 export const GOALS_TO_WIN = 2;
 export const PASSIVE_SUPER_CAP = 75; // Solve an AMC 8 challenge to unlock 100% Super!
 export const GEMS_TO_WIN = 10;

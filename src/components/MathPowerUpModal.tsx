@@ -1,7 +1,8 @@
-import { useState } from 'react';
-import { CheckCircle2, HelpCircle, PenTool, Sparkles, XCircle } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { CheckCircle2, HelpCircle, Lock, PenTool, Sparkles, XCircle } from 'lucide-react';
 import { AMCQuestion, DIFFICULTY_LABELS } from '../data/questions';
 import { MathTriggerReason } from '../game/brawlTypes';
+import { evaluateMasteryGate } from '../utils/gameEngine';
 import { CoachMasterclassPanel } from './CoachMasterclassPanel';
 import { QuestionDiagram } from './QuestionDiagram';
 import { TacticalScratchpad } from './TacticalScratchpad';
@@ -130,6 +131,17 @@ const TRIGGER_COPY: Record<
     comebackCta: 'Return with Comeback Super!',
     missCta: 'Resume Match',
   },
+  match_checkpoint: {
+    eyebrow: 'AMC 8 MATCH CHECKPOINT · SOLVE TO CONTINUE',
+    heading: 'Solve This AMC 8 Problem to Power Up & Keep Playing!',
+    borderClass: 'border-amber-400/80',
+    accentClass: 'text-amber-300',
+    correctBanner: 'CHECKPOINT CLEARED! 100% Super, Hypercharge & Mode Bonus!',
+    correctCta: 'Power Up & Keep Playing!',
+    twinPrompt: 'Solve this similar problem with new numbers to get back in the match!',
+    comebackCta: 'Comeback Power-Up & Resume!',
+    missCta: 'Resume Match',
+  },
 };
 
 export function MathPowerUpModal({
@@ -146,7 +158,17 @@ export function MathPowerUpModal({
   const [wasCorrect, setWasCorrect] = useState(false);
   const [showHint, setShowHint] = useState(false);
   const [showScratchpad, setShowScratchpad] = useState(false);
+  const [stepsDone, setStepsDone] = useState(0);
   const [twinSolved, setTwinSolved] = useState(false);
+
+  useEffect(() => {
+    setSelected(null);
+    setAnswered(false);
+    setWasCorrect(false);
+    setShowHint(false);
+    setStepsDone(0);
+    setTwinSolved(false);
+  }, [question.id]);
 
   const handleSubmit = () => {
     if (selected === null || answered) return;
@@ -156,6 +178,49 @@ export function MathPowerUpModal({
   };
 
   const isWrong = answered && !wasCorrect;
+  const gate = evaluateMasteryGate(isWrong, stepsDone, question.steps.length, twinSolved);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+
+      if (!answered) {
+        const keyMap: Record<string, number> = {
+          KeyA: 0,
+          Digit1: 0,
+          KeyB: 1,
+          Digit2: 1,
+          KeyC: 2,
+          Digit3: 2,
+          KeyD: 3,
+          Digit4: 3,
+          KeyE: 4,
+          Digit5: 4,
+        };
+        if (e.code in keyMap && keyMap[e.code] < question.options.length) {
+          setSelected(keyMap[e.code]);
+          return;
+        }
+        if (e.code === 'Enter' && selected !== null) {
+          e.preventDefault();
+          const ok = onAttempt(selected);
+          setAnswered(true);
+          setWasCorrect(ok);
+        }
+      } else if (e.code === 'Enter') {
+        if (wasCorrect) {
+          e.preventDefault();
+          onResumeMatch('correct');
+        } else if (gate.canContinue) {
+          e.preventDefault();
+          onResumeMatch('comeback');
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [answered, gate.canContinue, onAttempt, onResumeMatch, question.options.length, selected, wasCorrect]);
 
   return (
     <div
@@ -188,7 +253,7 @@ export function MathPowerUpModal({
             className="inline-flex h-10 items-center gap-2 rounded-lg border border-white/15 bg-[#172430] px-3.5 text-xs font-semibold text-slate-200 hover:border-emerald-400/50 hover:text-white whitespace-nowrap"
           >
             <PenTool className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
-            <span>{showScratchpad ? 'Hide Scratchpad' : 'Tactical Scratchpad'}</span>
+            <span>{showScratchpad ? 'Hide Scratchpad' : 'Scratchpad'}</span>
           </button>
         </div>
 
@@ -302,7 +367,7 @@ export function MathPowerUpModal({
               </div>
             )}
 
-            {/* WRONG RESULT -> FULL-SCALE COACH'S MASTERCLASS BIG EXPLANATION */}
+            {/* WRONG RESULT -> MANDATORY 2-STAGE MASTERY GATE */}
             {isWrong && (
               <div data-testid="math-modal-var">
                 <CoachMasterclassPanel
@@ -311,6 +376,7 @@ export function MathPowerUpModal({
                   twinPrompt={copy.twinPrompt}
                   twinSolved={twinSolved}
                   onStepCorrect={onStepCorrect}
+                  onStepsProgress={setStepsDone}
                   onTwinSolved={() => {
                     setTwinSolved(true);
                     onTwinSolved();
@@ -320,10 +386,23 @@ export function MathPowerUpModal({
                 <div className="mt-5 flex flex-wrap items-center justify-end gap-3">
                   <button
                     type="button"
-                    onClick={() => onResumeMatch(twinSolved ? 'comeback' : 'miss')}
-                    className="inline-flex h-11 items-center rounded-xl bg-emerald-500 px-6 text-sm font-bold text-slate-950 hover:bg-emerald-400"
+                    disabled={!gate.canContinue}
+                    data-testid="mastery-continue-btn"
+                    onClick={() => onResumeMatch('comeback')}
+                    className={`inline-flex h-11 items-center gap-2 rounded-xl px-6 text-sm font-bold transition-colors ${
+                      gate.canContinue
+                        ? 'bg-emerald-500 text-slate-950 hover:bg-emerald-400'
+                        : 'cursor-not-allowed border border-white/10 bg-[#172430] text-slate-400'
+                    }`}
                   >
-                    {twinSolved ? copy.comebackCta : copy.missCta}
+                    {!gate.canContinue && <Lock className="h-4 w-4" aria-hidden="true" />}
+                    <span>
+                      {gate.canContinue
+                        ? copy.comebackCta
+                        : gate.nextRequirement === 'concept_check'
+                          ? `Pass Concept Check (${gate.conceptStepsDone}/${gate.totalConceptSteps}) to Continue`
+                          : 'Solve Similar Problem to Continue'}
+                    </span>
                   </button>
                 </div>
               </div>

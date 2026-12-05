@@ -23,17 +23,12 @@ export function DrillsView({ player, onSelectQuestion }: DrillsViewProps) {
 
   return (
     <div className="space-y-7">
-      <div className="flex flex-wrap items-end justify-between gap-4 border-b border-white/10 pb-6">
-        <div>
-          <h1 className="font-display text-3xl font-bold tracking-tight text-white sm:text-4xl">
-            AMC 8 Honor Roll Problem Bank ({QUESTIONS.length} Verified Problems)
-          </h1>
-          <p className="mt-1.5 max-w-2xl text-sm text-slate-400">
-            Past MAA AMC 8 problems plus full Honor Roll #1–#25 coverage across all 5 contest domains. Every problem includes Coach&apos;s VAR diagnosis, interactive steps, and a Soccer Twin Drill.
-          </p>
-        </div>
+      <div className="flex flex-wrap items-end justify-between gap-4 border-b border-white/10 pb-5">
+        <h1 className="font-display text-3xl font-bold tracking-tight text-white">
+          AMC 8 Problem Bank
+        </h1>
         <p className="font-mono text-sm text-slate-400 tabular-nums">
-          Showing {shown.length} of {filtered.length}
+          {shown.length} / {filtered.length}
         </p>
       </div>
 
@@ -50,7 +45,10 @@ export function DrillsView({ player, onSelectQuestion }: DrillsViewProps) {
               <button
                 key={t}
                 type="button"
-                onClick={() => setTopicFilter(t)}
+                onClick={() => {
+                  setTopicFilter(t);
+                  setVisibleCount(24);
+                }}
                 className={`rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
                   active
                     ? 'bg-emerald-500 text-slate-950'
@@ -75,7 +73,10 @@ export function DrillsView({ player, onSelectQuestion }: DrillsViewProps) {
               <button
                 key={d}
                 type="button"
-                onClick={() => setDifficultyFilter(d)}
+                onClick={() => {
+                  setDifficultyFilter(d);
+                  setVisibleCount(24);
+                }}
                 className={`rounded-lg px-3 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
                   active
                     ? 'bg-amber-400 text-slate-950'
@@ -150,7 +151,7 @@ export function DrillsView({ player, onSelectQuestion }: DrillsViewProps) {
                       ) : missed ? (
                         <>
                           <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-                          <span>Needs VAR Review</span>
+                          <span>Needs Review</span>
                         </>
                       ) : (
                         <>

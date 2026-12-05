@@ -75,7 +75,7 @@ export function ProfileModal({
               maxLength={16}
               value={nameInput}
               onChange={(e) => setNameInput(e.target.value)}
-              placeholder="e.g., Leo, Alex, Striker"
+              placeholder="e.g., Jeremy, Leo, Alex"
               className="mt-1.5 h-11 w-full rounded-xl border border-white/15 bg-[#0B1218] px-3.5 text-sm text-white placeholder:text-slate-500 focus:border-emerald-400 focus:outline-none"
             />
           </div>
@@ -143,7 +143,7 @@ export function ResetConfirmModal({ open, onCancel, onConfirm }: ResetConfirmMod
           Reset Season Progress?
         </h2>
         <p className="mt-2 text-sm leading-relaxed text-slate-400">
-          This clears all goals, XP, badges, mastered questions, and your VAR Film Room queue. Your striker profile resets to defaults.
+          This clears all solved problems, XP, badges, and your Mistakes list. Your profile resets to defaults.
         </p>
 
         <div className="mt-6 flex items-center justify-end gap-2.5">
