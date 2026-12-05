@@ -1,0 +1,6 @@
+{
+  "name": "STRIKER AMC 8",
+  "description": "Soccer-themed AMC 8 competition math trainer featuring 16 authentic past MAA AMC 8 problems, interactive VAR step-by-step coaching, soccer twin drills, mistake film room, and tactical scratchpad.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
