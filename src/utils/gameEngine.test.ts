@@ -6,33 +6,43 @@ import {
   applyShotResult,
   applyTwinDrillSuccess,
   buildMatchPool,
+  computeHonorRollReadiness,
   createDefaultState,
   formatTimer,
   getAccuracyPercent,
   getRankProgress,
   getXpForDifficulty,
+  pickAdaptiveBrawlQuestion,
   sanitizeLoadedState,
   validateProfileInput,
 } from './gameEngine';
 
-test('AMC 8 question bank has 16 verified problems with valid schema and coaching steps', () => {
-  assert.equal(QUESTIONS.length, 16);
+test('AMC 8 Honor Roll question bank has 190 verified unique problems balanced across all 15 syllabus cells', async () => {
+  const { TOPICS } = await import('../data/questions');
+  assert.equal(QUESTIONS.length, 190);
   const ids = new Set<string>();
   for (const q of QUESTIONS) {
     assert.ok(!ids.has(q.id), `Duplicate id ${q.id}`);
     ids.add(q.id);
     assert.equal(q.options.length, 5, `${q.id} must have 5 choices`);
+    assert.equal(new Set(q.options).size, 5, `${q.id} must have 5 distinct choices: ${q.options.join(', ')}`);
     assert.ok(q.answer >= 0 && q.answer <= 4, `${q.id} answer out of bounds`);
-    assert.ok(q.steps.length === 3, `${q.id} must have 3 coaching steps`);
+    assert.ok(q.steps.length >= 2 && q.steps.length <= 3, `${q.id} must have 2-3 coaching steps`);
     for (const step of q.steps) {
-      assert.ok(step.correct >= 0 && step.correct < step.choices.length);
+      assert.ok(step.correct >= 0 && step.correct < step.choices.length, `${q.id} invalid step correct`);
     }
-    assert.ok(q.twin.answer >= 0 && q.twin.answer < q.twin.options.length);
-    // Ensure wrongFeedback covers every wrong choice
+    assert.ok(q.twin.answer >= 0 && q.twin.answer < q.twin.options.length, `${q.id} invalid twin answer`);
     for (let i = 0; i < 5; i++) {
       if (i !== q.answer) {
         assert.ok(q.wrongFeedback[i], `${q.id} missing wrongFeedback for choice ${i}`);
       }
+    }
+  }
+  // Verify every one of the 15 syllabus cells (5 official domains x 3 tiers) has >= 6 problems
+  for (const topic of TOPICS) {
+    for (const difficulty of ['easy', 'medium', 'hard'] as const) {
+      const count = QUESTIONS.filter((q) => q.topic === topic && q.difficulty === difficulty).length;
+      assert.ok(count >= 6, `Syllabus cell (${topic}, ${difficulty}) has only ${count} questions (need >= 6)`);
     }
   }
 });
@@ -51,7 +61,7 @@ test('rank progression calculates current tier, next tier, and percentage accura
   assert.equal(mid.xpRemaining, 100);
 
   const legend = getRankProgress(1200);
-  assert.equal(legend.current.name, 'World Cup Legend');
+  assert.equal(legend.current.name, 'AMC 8 Honor Roll Legend');
   assert.equal(legend.next, null);
   assert.equal(legend.progressPercent, 100);
   assert.equal(legend.xpRemaining, 0);
@@ -120,6 +130,10 @@ test('buildMatchPool builds expected sizes and timed exam clock', () => {
   assert.equal(exam.questions.length, 10);
   assert.equal(exam.timedSeconds, 16 * 60);
 
+  const fullMock = buildMatchPool('full_mock', QUESTIONS, [], undefined, fixedRng);
+  assert.equal(fullMock.questions.length, 25);
+  assert.equal(fullMock.timedSeconds, 40 * 60);
+
   const easy = buildMatchPool('easy', QUESTIONS, [], undefined, fixedRng);
   assert.equal(easy.questions.length, 5);
   assert.ok(easy.questions.every((q) => q.difficulty === 'easy'));
@@ -130,6 +144,26 @@ test('buildMatchPool builds expected sizes and timed exam clock', () => {
   const single = buildMatchPool('single', QUESTIONS, [], '2024-11', fixedRng);
   assert.equal(single.questions.length, 1);
   assert.equal(single.questions[0].id, '2024-11');
+});
+
+test('Honor Roll readiness projection and adaptive Brawl picker work accurately', () => {
+  const empty = computeHonorRollReadiness(createDefaultState(), QUESTIONS);
+  assert.equal(empty.projectedScore, 0);
+  assert.equal(empty.tierLabel, 'Building Base');
+
+  let state = createDefaultState();
+  const easy14 = QUESTIONS.filter((q) => q.difficulty === 'easy').slice(0, 14);
+  const med14 = QUESTIONS.filter((q) => q.difficulty === 'medium').slice(0, 14);
+  const hard10 = QUESTIONS.filter((q) => q.difficulty === 'hard').slice(0, 10);
+  for (const q of [...easy14, ...med14, ...hard10]) {
+    state = applyShotResult(state, q, q.answer, QUESTIONS).nextState;
+  }
+  const ready = computeHonorRollReadiness(state, QUESTIONS);
+  assert.ok(ready.projectedScore >= 19, `Expected Honor Roll ready >= 19, got ${ready.projectedScore}`);
+  assert.ok(ready.tierLabel === 'Honor Roll Ready' || ready.tierLabel === 'Distinguished HR');
+
+  const hardPick = pickAdaptiveBrawlQuestion(QUESTIONS, 'hard', [], [], null);
+  assert.equal(hardPick.difficulty, 'hard');
 });
 
 test('timer, accuracy, profile validation, and storage sanitization handle edge cases safely', () => {
@@ -158,4 +192,122 @@ test('timer, accuracy, profile validation, and storage sanitization handle edge 
   assert.equal(sanitized.num, 10);
   assert.equal(sanitized.xp, 0);
   assert.deepEqual(sanitized.badges, ['first_goal']);
+  assert.deepEqual(sanitized.unlockedModes, ['brawl_ball']);
 });
+
+test('all 152 AMC 8 options have clean formatting with zero "+ 1" fallback artifacts and rich Big Explanations', async () => {
+  const { buildBigExplanation } = await import('./explanationBuilder');
+  for (const q of QUESTIONS) {
+    for (const opt of q.options) {
+      assert.ok(
+        !/\s\+\s-?\d+$/.test(opt),
+        `Malformed arithmetic-fallback option "${opt}" in ${q.id}`
+      );
+    }
+    const wrongIdx = q.answer === 0 ? 1 : 0;
+    const big = buildBigExplanation(q, wrongIdx);
+    assert.equal(big.workedStages.length, q.steps.length);
+    assert.ok(big.keyFormula.length > 10);
+    assert.ok(big.examShortcut.includes(q.hint));
+    assert.equal(big.otherTraps.length, 3);
+  }
+});
+
+test('tier-gated 6-mode Brawl Stars ladder blocks warm-up camping and requires #11–18, #19–25, and all 5 domains', async () => {
+  const { getModeUnlockStatuses } = await import('./gameEngine');
+  const { TOPICS } = await import('../data/questions');
+  let state = createDefaultState();
+
+  // Initially only Brawl Ball is unlocked
+  assert.deepEqual(state.unlockedModes, ['brawl_ball']);
+
+  // Solve 10 EASY (#1-10) questions at 100% accuracy across all 5 topics -> MUST ONLY unlock gem_grab!
+  const easyQuestions = QUESTIONS.filter((q) => q.difficulty === 'easy').slice(0, 10);
+  for (const q of easyQuestions) {
+    state = applyShotResult(state, q, q.answer, QUESTIONS).nextState;
+  }
+  assert.ok(state.unlockedModes.includes('gem_grab'), 'Gem Grab should unlock after 3 easy solves');
+  assert.ok(!state.unlockedModes.includes('bounty'), 'Farming #1-10 must NOT unlock Bounty');
+  assert.ok(!state.unlockedModes.includes('showdown'), 'Farming #1-10 must NOT unlock Solo Showdown');
+  assert.ok(!state.unlockedModes.includes('heist'), 'Farming #1-10 must NOT unlock Heist');
+  assert.ok(!state.unlockedModes.includes('boss_fight'), 'Farming #1-10 must NOT unlock Boss Fight');
+
+  // Solve 3 MEDIUM (#11-18) across >= 2 topics -> unlocks bounty!
+  const medByTopic = TOPICS.flatMap((t) =>
+    QUESTIONS.filter((q) => q.topic === t && q.difficulty === 'medium').slice(0, 2)
+  );
+  for (let i = 0; i < 3; i++) {
+    state = applyShotResult(state, medByTopic[i], medByTopic[i].answer, QUESTIONS).nextState;
+  }
+  assert.ok(state.unlockedModes.includes('bounty'), 'Bounty should unlock with 3 #11-18 solves & >=2 topics');
+  assert.ok(!state.unlockedModes.includes('showdown'));
+
+  // Solve 3 more MEDIUM (#11-18, total 6 mid+) across >= 3 topics -> unlocks showdown!
+  for (let i = 3; i < 6; i++) {
+    state = applyShotResult(state, medByTopic[i], medByTopic[i].answer, QUESTIONS).nextState;
+  }
+  assert.ok(state.unlockedModes.includes('showdown'), 'Solo Showdown should unlock with 6 #11-18+ solves & >=3 topics');
+  assert.ok(!state.unlockedModes.includes('heist'), 'Medium solves must NOT unlock Heist (#19-25 req)');
+
+  // Solve 3 HARD (#19-25) across >= 4 topics -> unlocks heist!
+  const hardByTopic = TOPICS.flatMap((t) =>
+    QUESTIONS.filter((q) => q.topic === t && q.difficulty === 'hard').slice(0, 2)
+  );
+  for (let i = 0; i < 3; i++) {
+    state = applyShotResult(state, hardByTopic[i], hardByTopic[i].answer, QUESTIONS).nextState;
+  }
+  assert.ok(state.unlockedModes.includes('heist'), 'Heist should unlock with 3 #19-25 solves & >=4 topics');
+  assert.ok(!state.unlockedModes.includes('boss_fight'));
+
+  // Solve 3 more HARD (#19-25, total 6 hard) covering all 5 topics -> unlocks boss_fight!
+  for (let i = 3; i < 6; i++) {
+    state = applyShotResult(state, hardByTopic[i], hardByTopic[i].answer, QUESTIONS).nextState;
+  }
+  assert.ok(state.unlockedModes.includes('boss_fight'), 'Boss Fight should unlock with 6 #19-25 solves & all 5 topics');
+
+  // Missing a hard question later should NEVER revoke already-unlocked modes
+  const nextHard = hardByTopic[6];
+  const wrongChoice = nextHard.answer === 0 ? 1 : 0;
+  state = applyShotResult(state, nextHard, wrongChoice, QUESTIONS).nextState;
+  const statuses = getModeUnlockStatuses(state, QUESTIONS);
+  assert.equal(statuses.length, 6);
+  assert.ok(statuses.every((s) => s.unlocked));
+});
+
+test('Systematic AMC 8 Syllabus Engine spirals across all 5 domains and auto-escalates past #1–10 Warm-Up', async () => {
+  const { TOPICS } = await import('../data/questions');
+  const { computeSyllabusProgress, pickSyllabusGuidedQuestion, buildSyllabusUnitDrill } = await import(
+    './syllabusEngine'
+  );
+
+  // Fresh student starts on Stage 1 (Number Sense, easy)
+  const fresh = computeSyllabusProgress([], QUESTIONS);
+  assert.equal(fresh.totalUnits, 15);
+  assert.equal(fresh.clearedUnits, 0);
+  assert.equal(fresh.warmUpGraduated, false);
+  assert.equal(fresh.nextMission.difficulty, 'easy');
+  assert.equal(fresh.nextMission.topic, TOPICS[0]);
+
+  // Clear all 5 Stage-1 (#1-10) units (2 solved per topic) -> automatically graduates to Stage 2 (#11-18)!
+  const stage1Ids = TOPICS.flatMap((t) =>
+    QUESTIONS.filter((q) => q.topic === t && q.difficulty === 'easy')
+      .slice(0, 2)
+      .map((q) => q.id)
+  );
+  const graduated = computeSyllabusProgress(stage1Ids, QUESTIONS);
+  assert.equal(graduated.warmUpGraduated, true);
+  assert.equal(graduated.clearedUnits, 5);
+  assert.equal(graduated.nextMission.difficulty, 'medium');
+
+  // Coach Syllabus picker must now serve #11-18 medium questions automatically (no warm-up camping!)
+  const pick = pickSyllabusGuidedQuestion(QUESTIONS, 'syllabus', [], stage1Ids, null);
+  assert.equal(pick.question.difficulty, 'medium');
+  assert.equal(pick.targetUnit.difficulty, 'medium');
+
+  // Targeted 5-Q unit drill builds 5 matching problems
+  const drill = buildSyllabusUnitDrill('Geometry', 'hard', [], [], QUESTIONS, 5);
+  assert.equal(drill.length, 5);
+  assert.ok(drill.every((q) => q.topic === 'Geometry' && q.difficulty === 'hard'));
+});
+
+

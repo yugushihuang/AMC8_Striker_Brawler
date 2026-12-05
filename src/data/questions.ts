@@ -1,3 +1,6 @@
+import { HONOR_ROLL_CURATED } from './honorRollCurated';
+import { generateHonorRollBank } from './honorRollGenerator';
+
 export type Difficulty = 'easy' | 'medium' | 'hard';
 
 export type Topic =
@@ -13,7 +16,10 @@ export type DiagramId =
   | 'tiled-room'
   | 'chess-grid'
   | 'concentric-circles'
-  | 'airplane-seats';
+  | 'airplane-seats'
+  | 'similar-triangles'
+  | 'right-altitude'
+  | 'quarter-circle-square';
 
 export interface CoachStep {
   prompt: string;
@@ -54,12 +60,12 @@ export const TOPICS: readonly Topic[] = [
 ] as const;
 
 export const DIFFICULTY_LABELS: Record<Difficulty, string> = {
-  easy: 'Academy',
-  medium: 'Pro League',
-  hard: 'Champions Cup',
+  easy: '#1–10 Warm-Up',
+  medium: '#11–18 Mid-Tier',
+  hard: '#19–25 Honor Roll',
 };
 
-export const QUESTIONS: AMCQuestion[] = [
+export const PAST_AMC8_QUESTIONS: AMCQuestion[] = [
   {
     id: '2024-1',
     source: '2024 AMC 8, Problem #1 (MAA)',
@@ -823,6 +829,12 @@ export const QUESTIONS: AMCQuestion[] = [
         'Total pairs of empty seats = C(6,2) = 15. Adjacent pairs: 2 in Row 1 + 2 in Row 2 = 4. Probability = 4/15!',
     },
   },
+];
+
+export const QUESTIONS: AMCQuestion[] = [
+  ...PAST_AMC8_QUESTIONS,
+  ...HONOR_ROLL_CURATED,
+  ...generateHonorRollBank(),
 ];
 
 export interface PlaybookSection {

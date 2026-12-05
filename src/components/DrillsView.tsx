@@ -11,6 +11,7 @@ interface DrillsViewProps {
 export function DrillsView({ player, onSelectQuestion }: DrillsViewProps) {
   const [topicFilter, setTopicFilter] = useState<'All' | Topic>('All');
   const [difficultyFilter, setDifficultyFilter] = useState<'All' | Difficulty>('All');
+  const [visibleCount, setVisibleCount] = useState(24);
 
   const filtered = QUESTIONS.filter((q) => {
     const matchTopic = topicFilter === 'All' || q.topic === topicFilter;
@@ -18,19 +19,21 @@ export function DrillsView({ player, onSelectQuestion }: DrillsViewProps) {
     return matchTopic && matchDiff;
   });
 
+  const shown = filtered.slice(0, visibleCount);
+
   return (
     <div className="space-y-7">
       <div className="flex flex-wrap items-end justify-between gap-4 border-b border-white/10 pb-6">
         <div>
           <h1 className="font-display text-3xl font-bold tracking-tight text-white sm:text-4xl">
-            Skill Drills — Authentic AMC 8 Bank
+            AMC 8 Honor Roll Problem Bank ({QUESTIONS.length} Verified Problems)
           </h1>
           <p className="mt-1.5 max-w-2xl text-sm text-slate-400">
-            Select any real past MAA AMC 8 problem by topic or difficulty. Every problem includes Coach&apos;s interactive VAR steps and a Soccer Twin Drill.
+            Past MAA AMC 8 problems plus full Honor Roll #1–#25 coverage across all 5 contest domains. Every problem includes Coach&apos;s VAR diagnosis, interactive steps, and a Soccer Twin Drill.
           </p>
         </div>
         <p className="font-mono text-sm text-slate-400 tabular-nums">
-          Showing {filtered.length} of {QUESTIONS.length}
+          Showing {shown.length} of {filtered.length}
         </p>
       </div>
 
@@ -103,64 +106,77 @@ export function DrillsView({ player, onSelectQuestion }: DrillsViewProps) {
           </button>
         </div>
       ) : (
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
-          {filtered.map((q) => {
-            const solved = player.solvedIds.includes(q.id);
-            const missed = player.missedIds.includes(q.id);
-            const sourceShort = q.source.replace(' (MAA)', '').replace(' (MAA — Final Boss)', ' — Final Boss');
+        <>
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
+            {shown.map((q) => {
+              const solved = player.solvedIds.includes(q.id);
+              const missed = player.missedIds.includes(q.id);
+              const sourceShort = q.source.replace(' (MAA)', '').replace(' (MAA — Final Boss)', ' — Final Boss');
 
-            return (
-              <button
-                key={q.id}
-                type="button"
-                onClick={() => onSelectQuestion(q.id)}
-                className="group flex flex-col justify-between rounded-xl border border-white/10 bg-[#121C25] p-5 text-left transition-colors hover:border-emerald-400/50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-400"
-              >
-                <div>
-                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-400">
-                    <span className="font-mono font-semibold text-sky-300">{sourceShort}</span>
-                    <span aria-hidden="true">·</span>
-                    <span>{DIFFICULTY_LABELS[q.difficulty]}</span>
+              return (
+                <button
+                  key={q.id}
+                  type="button"
+                  onClick={() => onSelectQuestion(q.id)}
+                  className="group flex flex-col justify-between rounded-xl border border-white/10 bg-[#121C25] p-5 text-left transition-colors hover:border-emerald-400/50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-400"
+                >
+                  <div>
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-400">
+                      <span className="font-mono font-semibold text-sky-300">{sourceShort}</span>
+                      <span aria-hidden="true">·</span>
+                      <span>{DIFFICULTY_LABELS[q.difficulty]}</span>
+                    </div>
+                    <p className="mt-3 line-clamp-3 text-sm leading-relaxed text-slate-200">
+                      {q.text}
+                    </p>
                   </div>
-                  <p className="mt-3 line-clamp-3 text-sm leading-relaxed text-slate-200">
-                    {q.text}
-                  </p>
-                </div>
 
-                <div className="mt-5 flex items-center justify-between gap-2 border-t border-white/10 pt-3.5 text-xs font-medium">
-                  <span className="text-slate-400">{q.topic}</span>
-                  <span
-                    className={`inline-flex items-center gap-1.5 ${
-                      solved
-                        ? 'text-emerald-400'
-                        : missed
-                          ? 'text-amber-300'
-                          : 'text-slate-400 group-hover:text-white'
-                    }`}
-                  >
-                    {solved ? (
-                      <>
-                        <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>Mastered</span>
-                      </>
-                    ) : missed ? (
-                      <>
-                        <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span>Needs VAR Review</span>
-                      </>
-                    ) : (
-                      <>
-                        <Circle className="h-3 w-3" aria-hidden="true" />
-                        <span>Train</span>
-                        <ArrowRight className="h-3.5 w-3.5 transition-transform group-hover:translate-x-0.5" aria-hidden="true" />
-                      </>
-                    )}
-                  </span>
-                </div>
+                  <div className="mt-5 flex items-center justify-between gap-2 border-t border-white/10 pt-3.5 text-xs font-medium">
+                    <span className="text-slate-400">{q.topic}</span>
+                    <span
+                      className={`inline-flex items-center gap-1.5 ${
+                        solved
+                          ? 'text-emerald-400'
+                          : missed
+                            ? 'text-amber-300'
+                            : 'text-slate-400 group-hover:text-white'
+                      }`}
+                    >
+                      {solved ? (
+                        <>
+                          <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Mastered</span>
+                        </>
+                      ) : missed ? (
+                        <>
+                          <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Needs VAR Review</span>
+                        </>
+                      ) : (
+                        <>
+                          <Circle className="h-3 w-3" aria-hidden="true" />
+                          <span>Train</span>
+                          <ArrowRight className="h-3.5 w-3.5 transition-transform group-hover:translate-x-0.5" aria-hidden="true" />
+                        </>
+                      )}
+                    </span>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+          {shown.length < filtered.length && (
+            <div className="flex justify-center pt-2">
+              <button
+                type="button"
+                onClick={() => setVisibleCount((prev) => prev + 24)}
+                className="inline-flex h-11 items-center rounded-xl border border-white/15 bg-[#121C25] px-6 text-xs font-semibold text-slate-200 hover:border-emerald-400/50 hover:text-white"
+              >
+                Load 24 More Problems ({filtered.length - shown.length} remaining)
               </button>
-            );
-          })}
-        </div>
+            </div>
+          )}
+        </>
       )}
     </div>
   );

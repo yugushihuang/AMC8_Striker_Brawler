@@ -1,6 +1,242 @@
-import { AMCQuestion, Difficulty, QUESTIONS } from '../data/questions';
+import { AMCQuestion, Difficulty, QUESTIONS, TOPICS, Topic } from '../data/questions';
 
-export type MatchMode = 'league' | 'easy' | 'hard' | 'exam' | 'vault' | 'single';
+export type MatchMode =
+  | 'league'
+  | 'easy'
+  | 'medium'
+  | 'hard'
+  | 'exam'
+  | 'full_mock'
+  | 'vault'
+  | 'single'
+  | 'syllabus_unit';
+
+export type HonorRollDivision = 'adaptive' | 'easy' | 'medium' | 'hard';
+
+export interface HonorRollReadiness {
+  projectedScore: number; // 0..25
+  targetScore: number; // 19 (Top 5% Honor Roll benchmark)
+  tierLabel: 'Building Base' | 'Achievement Track' | 'Honor Roll Ready' | 'Distinguished HR';
+  easySolved: number;
+  easyTotal: number;
+  mediumSolved: number;
+  mediumTotal: number;
+  hardSolved: number;
+  hardTotal: number;
+  weakestTopic: Topic;
+  topicStats: Array<{
+    topic: Topic;
+    solved: number;
+    total: number;
+    pct: number;
+  }>;
+}
+
+export function computeHonorRollReadiness(
+  state: PlayerState,
+  allQuestions: readonly AMCQuestion[] = QUESTIONS
+): HonorRollReadiness {
+  const solvedSet = new Set(state.solvedIds);
+  const easyPool = allQuestions.filter((q) => q.difficulty === 'easy');
+  const medPool = allQuestions.filter((q) => q.difficulty === 'medium');
+  const hardPool = allQuestions.filter((q) => q.difficulty === 'hard');
+
+  const easySolved = easyPool.filter((q) => solvedSet.has(q.id)).length;
+  const mediumSolved = medPool.filter((q) => solvedSet.has(q.id)).length;
+  const hardSolved = hardPool.filter((q) => solvedSet.has(q.id)).length;
+
+  // Projected AMC 8 score out of 25: weighted by real exam blueprint (10 easy + 8 med + 7 hard).
+  // Reaches full tier credit at ~15 solved per tier so progress feels tangible yet rigorous.
+  const easyFactor = Math.min(1, easySolved / Math.min(14, Math.max(1, easyPool.length)));
+  const medFactor = Math.min(1, mediumSolved / Math.min(14, Math.max(1, medPool.length)));
+  const hardFactor = Math.min(1, hardSolved / Math.min(14, Math.max(1, hardPool.length)));
+  const accMult = state.attempts >= 5 ? 0.65 + 0.35 * (state.goals / Math.max(1, state.attempts)) : 1;
+
+  const projectedScore = Math.min(
+    25,
+    Math.round((easyFactor * 10 + medFactor * 8 + hardFactor * 7) * accMult)
+  );
+
+  let tierLabel: HonorRollReadiness['tierLabel'] = 'Building Base';
+  if (projectedScore >= 22) tierLabel = 'Distinguished HR';
+  else if (projectedScore >= 19) tierLabel = 'Honor Roll Ready';
+  else if (projectedScore >= 14) tierLabel = 'Achievement Track';
+
+  const topicStats = TOPICS.map((topic) => {
+    const pool = allQuestions.filter((q) => q.topic === topic);
+    const solved = pool.filter((q) => solvedSet.has(q.id)).length;
+    const pct = pool.length > 0 ? Math.round((solved / pool.length) * 100) : 0;
+    return { topic, solved, total: pool.length, pct };
+  });
+
+  const sortedTopics = [...topicStats].sort((a, b) => a.pct - b.pct);
+  const weakestTopic = sortedTopics[0]?.topic ?? 'Geometry';
+
+  return {
+    projectedScore,
+    targetScore: 19,
+    tierLabel,
+    easySolved,
+    easyTotal: easyPool.length,
+    mediumSolved,
+    mediumTotal: medPool.length,
+    hardSolved,
+    hardTotal: hardPool.length,
+    weakestTopic,
+    topicStats,
+  };
+}
+
+export function pickAdaptiveBrawlQuestion(
+  allQuestions: readonly AMCQuestion[],
+  division: HonorRollDivision,
+  missedIds: readonly string[],
+  solvedIds: readonly string[],
+  lastId: string | null,
+  weakestTopic?: Topic,
+  rng: () => number = Math.random
+): AMCQuestion {
+  const filterByDiv = (list: readonly AMCQuestion[]): AMCQuestion[] => {
+    if (division === 'adaptive') return [...list];
+    return list.filter((q) => q.difficulty === division);
+  };
+
+  const candidates = filterByDiv(allQuestions);
+  const pool = candidates.length > 0 ? candidates : [...allQuestions];
+  const notLast = (q: AMCQuestion) => q.id !== lastId;
+
+  // 1. Prioritize missed questions (spaced repetition VAR remediation)
+  const missed = pool.filter((q) => missedIds.includes(q.id) && notLast(q));
+  if (missed.length > 0 && rng() < 0.45) {
+    return missed[Math.floor(rng() * missed.length)];
+  }
+
+  // 2. In adaptive mode, steer toward weakest topic & unsolved Honor Roll problems
+  const unsolved = pool.filter((q) => !solvedIds.includes(q.id) && notLast(q));
+  if (unsolved.length > 0) {
+    if (division === 'adaptive' && weakestTopic && rng() < 0.5) {
+      const weakUnsolved = unsolved.filter((q) => q.topic === weakestTopic);
+      if (weakUnsolved.length > 0) {
+        return weakUnsolved[Math.floor(rng() * weakUnsolved.length)];
+      }
+    }
+    return unsolved[Math.floor(rng() * unsolved.length)];
+  }
+
+  const fallback = pool.filter(notLast);
+  return fallback[Math.floor(rng() * fallback.length)] ?? pool[0];
+}
+
+export type BrawlGameMode =
+  | 'brawl_ball'
+  | 'gem_grab'
+  | 'bounty'
+  | 'showdown'
+  | 'heist'
+  | 'boss_fight';
+
+export type UnlockTierRequirement = 'any' | 'medium_plus' | 'hard_only';
+
+export interface BrawlModeUnlockRule {
+  id: BrawlGameMode;
+  title: string;
+  subtitle: string;
+  objective: string;
+  minAccuracy: number; // 0..100
+  minSolved: number;
+  requiredTier: UnlockTierRequirement;
+  minDomains: number; // 0..5 official AMC 8 syllabus topics
+  tierBadge: string;
+  accentColor: string;
+}
+
+export const BRAWL_MODE_RULES: readonly BrawlModeUnlockRule[] = [
+  {
+    id: 'brawl_ball',
+    title: 'Brawl Ball 3v3',
+    subtitle: 'Starter Pitch',
+    objective: 'First to 2 goals · Goal Shots & GK Saves powered by AMC 8',
+    minAccuracy: 0,
+    minSolved: 0,
+    requiredTier: 'any',
+    minDomains: 0,
+    tierBadge: 'Starter',
+    accentColor: '#10B981',
+  },
+  {
+    id: 'gem_grab',
+    title: 'Gem Grab Pitch',
+    subtitle: '3v3 Trophy Heist',
+    objective: 'Hold 10 Star Gems for 15s · AMC 8 drops +3 Bonus Gems',
+    minAccuracy: 65,
+    minSolved: 3,
+    requiredTier: 'any',
+    minDomains: 0,
+    tierBadge: 'Any Tier',
+    accentColor: '#A855F7',
+  },
+  {
+    id: 'bounty',
+    title: 'Bounty: Star Striker',
+    subtitle: '3v3 Star Hunter',
+    objective: 'KO rivals to claim overhead Star Bounties · First to 20★ wins',
+    minAccuracy: 70,
+    minSolved: 3,
+    requiredTier: 'medium_plus',
+    minDomains: 2,
+    tierBadge: '#11–18+ Req',
+    accentColor: '#38BDF8',
+  },
+  {
+    id: 'showdown',
+    title: 'Solo Showdown',
+    subtitle: '6-Player Golden Boot',
+    objective: 'Last striker standing · Break Power Crates & outrun Poison Gas',
+    minAccuracy: 75,
+    minSolved: 6,
+    requiredTier: 'medium_plus',
+    minDomains: 3,
+    tierBadge: '#11–18+ Req',
+    accentColor: '#F59E0B',
+  },
+  {
+    id: 'heist',
+    title: 'Heist: Vault Breakers',
+    subtitle: '3v3 Safe Siege',
+    objective: 'Smash the enemy 18k HP Trophy Safe · AMC 8 fires 4,500-DMG Barrage',
+    minAccuracy: 75,
+    minSolved: 3,
+    requiredTier: 'hard_only',
+    minDomains: 4,
+    tierBadge: '#19–25 HR Req',
+    accentColor: '#F97316',
+  },
+  {
+    id: 'boss_fight',
+    title: 'Boss Fight: Robo-Keeper',
+    subtitle: '3v1 Honor Roll Raid',
+    objective: 'Defeat 24,000 HP Mech Boss · AMC 8 shatters Phase Shields',
+    minAccuracy: 80,
+    minSolved: 6,
+    requiredTier: 'hard_only',
+    minDomains: 5,
+    tierBadge: '#19–25 + All 5 Topics',
+    accentColor: '#F43F5E',
+  },
+] as const;
+
+export interface ModeUnlockStatus {
+  rule: BrawlModeUnlockRule;
+  unlocked: boolean;
+  accuracyMet: boolean;
+  solvedMet: boolean;
+  domainsMet: boolean;
+  currentAccuracy: number;
+  currentSolved: number;
+  currentDomains: number;
+  tierSolvedLabel: string;
+  requirementLabel: string;
+}
 
 export type BadgeId =
   | 'first_goal'
@@ -34,6 +270,7 @@ export interface PlayerState {
   solvedIds: string[];
   missedIds: string[];
   badges: BadgeId[];
+  unlockedModes: BrawlGameMode[];
   sound: boolean;
 }
 
@@ -58,7 +295,7 @@ export const RANKS: readonly RankTier[] = [
   { name: 'Varsity Striker', minXp: 150 },
   { name: 'Premier League Pro', minXp: 350 },
   { name: 'Golden Boot Winner', minXp: 650 },
-  { name: 'World Cup Legend', minXp: 1000 },
+  { name: 'AMC 8 Honor Roll Legend', minXp: 1200 },
 ] as const;
 
 export const BADGES: readonly BadgeDef[] = [
@@ -90,6 +327,7 @@ export const DEFAULT_PLAYER_STATE: PlayerState = {
   solvedIds: [],
   missedIds: [],
   badges: [],
+  unlockedModes: ['brawl_ball'],
   sound: true,
 };
 
@@ -99,6 +337,7 @@ export function createDefaultState(): PlayerState {
     solvedIds: [],
     missedIds: [],
     badges: [],
+    unlockedModes: ['brawl_ball'],
   };
 }
 
@@ -106,7 +345,13 @@ export function sanitizeLoadedState(parsed: unknown): PlayerState {
   const base = createDefaultState();
   if (!parsed || typeof parsed !== 'object') return base;
   const raw = parsed as Partial<PlayerState>;
-  return {
+  const validModeIds = new Set<BrawlGameMode>(BRAWL_MODE_RULES.map((r) => r.id));
+  const rawModes = Array.isArray(raw.unlockedModes)
+    ? raw.unlockedModes.filter((m): m is BrawlGameMode => validModeIds.has(m as BrawlGameMode))
+    : [];
+  const mergedModes: BrawlGameMode[] = Array.from(new Set<BrawlGameMode>(['brawl_ball', ...rawModes]));
+
+  const loaded: PlayerState = {
     name: typeof raw.name === 'string' && raw.name.trim() ? raw.name.trim().slice(0, 16) : base.name,
     num: typeof raw.num === 'number' && Number.isInteger(raw.num) && raw.num >= 1 && raw.num <= 99 ? raw.num : base.num,
     xp: typeof raw.xp === 'number' && raw.xp >= 0 ? Math.floor(raw.xp) : base.xp,
@@ -120,8 +365,94 @@ export function sanitizeLoadedState(parsed: unknown): PlayerState {
     badges: Array.isArray(raw.badges)
       ? raw.badges.filter((x): x is BadgeId => BADGES.some((b) => b.id === x))
       : [],
+    unlockedModes: mergedModes,
     sound: typeof raw.sound === 'boolean' ? raw.sound : true,
   };
+  return {
+    ...loaded,
+    unlockedModes: evaluateModeUnlocks(loaded),
+  };
+}
+
+function countTierSolved(
+  solvedIds: readonly string[],
+  tier: UnlockTierRequirement,
+  allQuestions: readonly AMCQuestion[] = QUESTIONS
+): number {
+  const solvedSet = new Set(solvedIds);
+  if (tier === 'any') return solvedSet.size;
+  if (tier === 'medium_plus') {
+    return allQuestions.filter(
+      (q) => (q.difficulty === 'medium' || q.difficulty === 'hard') && solvedSet.has(q.id)
+    ).length;
+  }
+  return allQuestions.filter((q) => q.difficulty === 'hard' && solvedSet.has(q.id)).length;
+}
+
+function countCoveredDomains(
+  solvedIds: readonly string[],
+  allQuestions: readonly AMCQuestion[] = QUESTIONS
+): number {
+  const solvedSet = new Set(solvedIds);
+  return TOPICS.filter((topic) =>
+    allQuestions.some((q) => q.topic === topic && solvedSet.has(q.id))
+  ).length;
+}
+
+export function evaluateModeUnlocks(
+  state: PlayerState,
+  allQuestions: readonly AMCQuestion[] = QUESTIONS
+): BrawlGameMode[] {
+  const unlocked = new Set<BrawlGameMode>(['brawl_ball', ...(state.unlockedModes ?? [])]);
+  const acc = getAccuracyPercent(state.goals, state.attempts);
+  const domainsCovered = countCoveredDomains(state.solvedIds, allQuestions);
+
+  for (const rule of BRAWL_MODE_RULES) {
+    const tierSolved = countTierSolved(state.solvedIds, rule.requiredTier, allQuestions);
+    if (acc >= rule.minAccuracy && tierSolved >= rule.minSolved && domainsCovered >= rule.minDomains) {
+      unlocked.add(rule.id);
+    }
+  }
+  return Array.from(unlocked);
+}
+
+export function getModeUnlockStatuses(
+  state: PlayerState,
+  allQuestions: readonly AMCQuestion[] = QUESTIONS
+): ModeUnlockStatus[] {
+  const unlockedSet = new Set<BrawlGameMode>(evaluateModeUnlocks(state, allQuestions));
+  const currentAccuracy = getAccuracyPercent(state.goals, state.attempts);
+  const currentDomains = countCoveredDomains(state.solvedIds, allQuestions);
+
+  return BRAWL_MODE_RULES.map((rule) => {
+    const unlocked = unlockedSet.has(rule.id);
+    const currentSolved = countTierSolved(state.solvedIds, rule.requiredTier, allQuestions);
+    const accuracyMet = currentAccuracy >= rule.minAccuracy;
+    const solvedMet = currentSolved >= rule.minSolved;
+    const domainsMet = currentDomains >= rule.minDomains;
+    const tierSolvedLabel =
+      rule.requiredTier === 'hard_only'
+        ? '#19–25'
+        : rule.requiredTier === 'medium_plus'
+          ? '#11–18+'
+          : 'Solved';
+    const requirementLabel =
+      rule.minSolved === 0
+        ? 'Unlocked from Start'
+        : `${rule.minAccuracy}% Acc · ${rule.minSolved} ${tierSolvedLabel}${rule.minDomains > 0 ? ` · ${rule.minDomains}/5 Topics` : ''}`;
+    return {
+      rule,
+      unlocked,
+      accuracyMet,
+      solvedMet,
+      domainsMet,
+      currentAccuracy,
+      currentSolved,
+      currentDomains,
+      tierSolvedLabel,
+      requirementLabel,
+    };
+  });
 }
 
 export function getXpForDifficulty(difficulty: Difficulty): number {
@@ -171,7 +502,7 @@ export function getRankProgress(xp: number): RankProgress {
 
 export function getAccuracyPercent(goals: number, attempts: number): number {
   if (attempts <= 0) return 0;
-  return Math.round((goals / attempts) * 100);
+  return Math.min(100, Math.max(0, Math.round((goals / attempts) * 100)));
 }
 
 export function formatTimer(totalSeconds: number): string {
@@ -214,10 +545,20 @@ export function buildMatchPool(
     };
   }
 
+  if (mode === 'medium') {
+    return {
+      questions: shuffleArray(
+        allQuestions.filter((q) => q.difficulty === 'medium'),
+        rng
+      ).slice(0, 5),
+      timedSeconds: 0,
+    };
+  }
+
   if (mode === 'hard') {
     return {
       questions: shuffleArray(
-        allQuestions.filter((q) => q.difficulty === 'hard' || q.difficulty === 'medium'),
+        allQuestions.filter((q) => q.difficulty === 'hard'),
         rng
       ).slice(0, 5),
       timedSeconds: 0,
@@ -228,6 +569,17 @@ export function buildMatchPool(
     return {
       questions: allQuestions.filter((q) => missedIds.includes(q.id)),
       timedSeconds: 0,
+    };
+  }
+
+  if (mode === 'full_mock') {
+    // Official MAA AMC 8 blueprint: 25 questions in 40:00 (10 easy + 8 medium + 7 hard)
+    const easy = shuffleArray(allQuestions.filter((q) => q.difficulty === 'easy'), rng).slice(0, 10);
+    const med = shuffleArray(allQuestions.filter((q) => q.difficulty === 'medium'), rng).slice(0, 8);
+    const hard = shuffleArray(allQuestions.filter((q) => q.difficulty === 'hard'), rng).slice(0, 7);
+    return {
+      questions: [...easy, ...med, ...hard],
+      timedSeconds: 40 * 60,
     };
   }
 
@@ -275,7 +627,13 @@ export function applyShotResult(
   question: AMCQuestion,
   selectedIndex: number,
   allQuestions: readonly AMCQuestion[] = QUESTIONS
-): { nextState: PlayerState; isCorrect: boolean; xpGain: number } {
+): {
+  nextState: PlayerState;
+  isCorrect: boolean;
+  xpGain: number;
+  newlyUnlockedModes: BrawlGameMode[];
+} {
+  const prevModes = new Set<BrawlGameMode>(state.unlockedModes ?? ['brawl_ball']);
   const isCorrect = selectedIndex === question.answer;
   if (isCorrect) {
     const xpGain = getXpForDifficulty(question.difficulty);
@@ -296,13 +654,18 @@ export function applyShotResult(
       missedIds: nextMissed,
     };
 
+    const nextUnlocked = evaluateModeUnlocks(draft);
+    const newlyUnlockedModes = nextUnlocked.filter((m) => !prevModes.has(m));
+
     return {
       nextState: {
         ...draft,
         badges: evaluateBadges(draft, question, allQuestions),
+        unlockedModes: nextUnlocked,
       },
       isCorrect: true,
       xpGain,
+      newlyUnlockedModes,
     };
   }
 
@@ -319,6 +682,7 @@ export function applyShotResult(
     },
     isCorrect: false,
     xpGain: 0,
+    newlyUnlockedModes: [],
   };
 }
 

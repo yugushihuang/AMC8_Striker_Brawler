@@ -137,6 +137,45 @@ export function QuestionDiagram({ diagramId }: QuestionDiagramProps) {
           </text>
         </svg>
       )}
+
+      {diagramId === 'similar-triangles' && (
+        <svg width="240" height="186" viewBox="0 0 240 186" className="max-w-full">
+          <polygon points="120,18 32,166 208,166" fill="#E2E8F0" stroke="#0F172A" strokeWidth="2.2" />
+          <polygon points="120,18 85,77 155,77" fill="#A7F3D0" stroke="#059669" strokeWidth="2.2" />
+          <line x1="85" y1="77" x2="155" y2="77" stroke="#059669" strokeWidth="2.5" />
+          <text x="120" y="13" textAnchor="middle" fontSize="12" fontWeight="700" fill="#0F172A">A</text>
+          <text x="20" y="174" fontSize="12" fontWeight="700" fill="#0F172A">B</text>
+          <text x="212" y="174" fontSize="12" fontWeight="700" fill="#0F172A">C</text>
+          <text x="70" y="79" fontSize="12" fontWeight="700" fill="#065F46">D</text>
+          <text x="160" y="79" fontSize="12" fontWeight="700" fill="#065F46">E</text>
+          <text x="86" y="49" fontSize="11" fontWeight="700" fill="#047857">4</text>
+          <text x="48" y="126" fontSize="11" fontWeight="700" fill="#334155">6</text>
+          <text x="120" y="64" textAnchor="middle" fontSize="11" fontWeight="700" fill="#065F46">Area = 16</text>
+          <text x="120" y="132" textAnchor="middle" fontSize="12" fontWeight="700" fill="#0F172A">Trapezoid DBCE = ?</text>
+        </svg>
+      )}
+
+      {diagramId === 'right-altitude' && (
+        <svg width="248" height="176" viewBox="0 0 248 176" className="max-w-full">
+          <polygon points="34,148 34,34 214,148" fill="#DBEAFE" stroke="#0F172A" strokeWidth="2.2" />
+          <rect x="34" y="134" width="14" height="14" fill="none" stroke="#0F172A" strokeWidth="1.8" />
+          <line x1="34" y1="148" x2="86" y2="67" stroke="#D97706" strokeWidth="2.4" strokeDasharray="5,3" />
+          <text x="18" y="96" fontSize="13" fontWeight="700" fill="#0F172A">9</text>
+          <text x="124" y="166" textAnchor="middle" fontSize="13" fontWeight="700" fill="#0F172A">12</text>
+          <text x="142" y="84" fontSize="12" fontWeight="700" fill="#1E40AF">Hypotenuse = ?</text>
+          <text x="64" y="116" fontSize="12" fontWeight="700" fill="#B45309">h = ?</text>
+        </svg>
+      )}
+
+      {diagramId === 'quarter-circle-square' && (
+        <svg width="196" height="196" viewBox="0 0 196 196" className="max-w-full">
+          <rect x="28" y="20" width="140" height="140" fill="#CBD5E1" stroke="#0F172A" strokeWidth="2.2" />
+          <path d="M 28 160 L 28 20 A 140 140 0 0 1 168 160 Z" fill="#FFFFFF" stroke="#059669" strokeWidth="2.2" />
+          <text x="98" y="179" textAnchor="middle" fontSize="12" fontWeight="700" fill="#0F172A">r = 8</text>
+          <text x="14" y="94" fontSize="12" fontWeight="700" fill="#0F172A">8</text>
+          <text x="134" y="54" textAnchor="middle" fontSize="11" fontWeight="700" fill="#334155">Shaded</text>
+        </svg>
+      )}
     </div>
   );
 }

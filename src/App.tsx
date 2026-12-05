@@ -1,28 +1,30 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { QUESTIONS } from './data/questions';
+import { useCallback, useEffect, useState } from 'react';
+import { AMCQuestion, Difficulty, QUESTIONS, Topic } from './data/questions';
 import {
+  BrawlGameMode,
   MatchMode,
   MatchSession,
   OPPONENTS,
   PlayerState,
   STORAGE_KEY,
+  UnlockTierRequirement,
   applyMatchCompletionBadges,
   applyShotResult,
   applyTwinDrillSuccess,
   buildMatchPool,
+  computeHonorRollReadiness,
   createDefaultState,
+  evaluateBadges,
+  getAccuracyPercent,
+  getModeUnlockStatuses,
   sanitizeLoadedState,
 } from './utils/gameEngine';
+import { buildSyllabusUnitDrill, computeSyllabusProgress } from './utils/syllabusEngine';
 import { playTone } from './utils/sound';
-import { LockerRoomView } from './components/LockerRoomView';
-import { DrillsView } from './components/DrillsView';
-import { VaultView } from './components/VaultView';
-import { PlaybookView } from './components/PlaybookView';
+import { BrawlBallArena } from './components/BrawlBallArena';
+import { TrainingDrawer, TrainingDrawerTab } from './components/TrainingDrawer';
 import { MatchArenaView } from './components/MatchArenaView';
-import { MatchSummaryData, MatchSummaryView } from './components/MatchSummaryView';
 import { ProfileModal, ResetConfirmModal } from './components/ProfileModal';
-
-type AppView = 'home' | 'play' | 'summary' | 'drills' | 'vault' | 'camp';
 
 function loadPlayerState(): PlayerState {
   try {
@@ -36,15 +38,16 @@ function loadPlayerState(): PlayerState {
 
 export default function App() {
   const [player, setPlayer] = useState<PlayerState>(loadPlayerState);
-  const [view, setView] = useState<AppView>('home');
-  const [match, setMatch] = useState<MatchSession | null>(null);
-  const [summary, setSummary] = useState<MatchSummaryData | null>(null);
+  const [trainingTab, setTrainingTab] = useState<TrainingDrawerTab | null>(null);
+  const [quizSession, setQuizSession] = useState<MatchSession | null>(null);
   const [profileOpen, setProfileOpen] = useState(false);
   const [resetOpen, setResetOpen] = useState(false);
-  const [goalBanner, setGoalBanner] = useState<string | null>(null);
-  const bannerTimerRef = useRef<number | null>(null);
+  const [newlyUnlockedMode, setNewlyUnlockedMode] = useState<BrawlGameMode | null>(null);
+  const [autostart] = useState(() => {
+    if (typeof window === 'undefined') return false;
+    return new URLSearchParams(window.location.search).get('autostart') === '1';
+  });
 
-  // Persist player progress cleanly
   useEffect(() => {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(player));
@@ -53,47 +56,53 @@ export default function App() {
     }
   }, [player]);
 
-  const flashBanner = useCallback((text: string) => {
-    setGoalBanner(text);
-    if (bannerTimerRef.current) window.clearTimeout(bannerTimerRef.current);
-    bannerTimerRef.current = window.setTimeout(() => {
-      setGoalBanner(null);
-    }, 1250);
+  const handleToggleSound = useCallback(() => {
+    setPlayer((prev) => ({ ...prev, sound: !prev.sound }));
   }, []);
 
-  const finishMatch = useCallback(
-    (activeMatch: MatchSession, currentPlayer: PlayerState) => {
-      if (activeMatch.mode === 'single') {
-        setMatch(null);
-        setView('drills');
-        return;
-      }
-
-      const updatedPlayer = applyMatchCompletionBadges(
-        currentPlayer,
-        activeMatch.questions.length,
-        activeMatch.us,
-        activeMatch.them
-      );
-      if (updatedPlayer !== currentPlayer) {
-        setPlayer(updatedPlayer);
-      }
-
-      setSummary({
-        us: activeMatch.us,
-        them: activeMatch.them,
-        total: activeMatch.questions.length,
-        opponent: activeMatch.opponent,
-        missedInVault: updatedPlayer.missedIds.length,
+  // In-Brawl-Match AMC 8 challenge attempt handler
+  const handleAmcAttempt = useCallback(
+    (question: AMCQuestion, selectedIdx: number): boolean => {
+      const isCorrect = selectedIdx === question.answer;
+      setPlayer((prev) => {
+        const res = applyShotResult(prev, question, selectedIdx, QUESTIONS);
+        if (res.newlyUnlockedModes.length > 0) {
+          setNewlyUnlockedMode(res.newlyUnlockedModes[0]);
+        }
+        return res.nextState;
       });
-      setMatch(null);
-      setView('summary');
-      window.scrollTo({ top: 0, behavior: 'smooth' });
+      playTone(isCorrect ? 'goal' : 'miss', player.sound);
+      return isCorrect;
     },
-    []
+    [player.sound]
   );
 
-  const startMatch = useCallback(
+  const handleAmcStepCorrect = useCallback(() => {
+    playTone('step', player.sound);
+  }, [player.sound]);
+
+  const handleAmcTwinSolved = useCallback(() => {
+    setPlayer((prev) => applyTwinDrillSuccess(prev, true, QUESTIONS));
+    playTone('goal', player.sound);
+  }, [player.sound]);
+
+  // Award match completion XP cleanly without distorting AMC 8 math accuracy (goals / attempts)
+  const handleMatchGoalBonus = useCallback((won: boolean, blueScore: number) => {
+    setPlayer((prev) => {
+      const bonusXp = (won ? 40 : 12) + Math.min(10, blueScore) * 10;
+      const draft: PlayerState = {
+        ...prev,
+        xp: prev.xp + bonusXp,
+      };
+      return {
+        ...draft,
+        badges: evaluateBadges(draft, undefined, QUESTIONS),
+      };
+    });
+  }, []);
+
+  // Launch dedicated AMC 8 Drill / Accuracy Boost / Mock Exam
+  const startQuizDrill = useCallback(
     (mode: MatchMode, singleQuestionId?: string) => {
       const { questions, timedSeconds } = buildMatchPool(
         mode,
@@ -101,13 +110,9 @@ export default function App() {
         player.missedIds,
         singleQuestionId
       );
-      if (questions.length === 0) {
-        setView('vault');
-        return;
-      }
-
+      if (questions.length === 0) return;
       const opponent = OPPONENTS[Math.floor(Math.random() * OPPONENTS.length)];
-      setMatch({
+      setQuizSession({
         mode,
         questions,
         index: 0,
@@ -120,288 +125,208 @@ export default function App() {
         twinDone: false,
         timeLeft: timedSeconds,
       });
-      setView('play');
-      window.scrollTo({ top: 0, behavior: 'smooth' });
     },
     [player.missedIds]
   );
 
-  // Support ?autostart=1 for instant match launch
-  useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    if (params.get('autostart') === '1') {
-      startMatch('league');
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  // Countdown timer for Timed Mini-Exam
-  useEffect(() => {
-    if (view !== 'play' || !match || match.timeLeft <= 0) return;
-    const id = window.setInterval(() => {
-      setMatch((prev) => {
-        if (!prev || prev.timeLeft <= 0) return prev;
-        if (prev.timeLeft === 1) {
-          window.setTimeout(() => finishMatch(prev, player), 0);
-          return { ...prev, timeLeft: 0 };
-        }
-        return { ...prev, timeLeft: prev.timeLeft - 1 };
-      });
-    }, 1000);
-    return () => window.clearInterval(id);
-  }, [view, match?.timeLeft, match, finishMatch, player]);
-
-  const handleSelectOption = (idx: number) => {
-    setMatch((prev) => {
-      if (!prev || prev.answered) return prev;
-      return { ...prev, selected: idx };
-    });
-  };
-
-  const handleSubmitAnswer = () => {
-    if (!match || match.selected === null || match.answered) return;
-    const q = match.questions[match.index];
-    const { nextState, isCorrect } = applyShotResult(player, q, match.selected, QUESTIONS);
-    setPlayer(nextState);
-
-    setMatch((prev) => {
-      if (!prev) return prev;
-      return {
-        ...prev,
-        answered: true,
-        us: isCorrect ? prev.us + 1 : prev.us,
-        them: isCorrect ? prev.them : prev.them + 1,
-      };
-    });
-
-    if (isCorrect) {
-      playTone('goal', nextState.sound);
-      flashBanner(
-        nextState.streak >= 3 ? `${nextState.streak}x STREAK GOAL!` : 'GOAL SCORED!'
+  // Launch targeted 5-question AMC 8 Syllabus Unit drill for an exact (topic, difficulty) cell
+  const startSyllabusUnitDrill = useCallback(
+    (topic: Topic, difficulty: Difficulty) => {
+      const questions = buildSyllabusUnitDrill(
+        topic,
+        difficulty,
+        player.solvedIds,
+        player.missedIds,
+        QUESTIONS,
+        5
       );
-    } else {
-      playTone('miss', nextState.sound);
-    }
+      if (questions.length === 0) return;
+      const opponent = OPPONENTS[Math.floor(Math.random() * OPPONENTS.length)];
+      setQuizSession({
+        mode: 'syllabus_unit',
+        questions,
+        index: 0,
+        us: 0,
+        them: 0,
+        opponent,
+        selected: null,
+        answered: false,
+        stepIdx: 0,
+        twinDone: false,
+        timeLeft: 0,
+      });
+    },
+    [player.solvedIds, player.missedIds]
+  );
+
+  const syllabus = computeSyllabusProgress(player.solvedIds, QUESTIONS);
+
+  // Launch tier-targeted drill directly from a locked Brawl Stars mode card
+  const handleStartTierDrill = useCallback(
+    (requiredTier: UnlockTierRequirement) => {
+      if (requiredTier === 'hard_only') {
+        const hardUnit =
+          syllabus.units.find((u) => u.difficulty === 'hard' && !u.cleared) ??
+          syllabus.units.find((u) => u.difficulty === 'hard') ??
+          syllabus.nextMission;
+        startSyllabusUnitDrill(hardUnit.topic, 'hard');
+        return;
+      }
+      if (requiredTier === 'medium_plus') {
+        const medUnit =
+          syllabus.units.find((u) => u.difficulty === 'medium' && !u.cleared) ??
+          syllabus.units.find((u) => u.difficulty === 'medium') ??
+          syllabus.nextMission;
+        startSyllabusUnitDrill(medUnit.topic, 'medium');
+        return;
+      }
+      startSyllabusUnitDrill(syllabus.nextMission.topic, syllabus.nextMission.difficulty);
+    },
+    [syllabus, startSyllabusUnitDrill]
+  );
+
+  const handleQuizSelect = (idx: number) => {
+    setQuizSession((prev) => (prev && !prev.answered ? { ...prev, selected: idx } : prev));
   };
 
-  const handleNextQuestion = () => {
-    if (!match) return;
-    if (match.index + 1 < match.questions.length) {
-      setMatch({
-        ...match,
-        index: match.index + 1,
+  const handleQuizSubmit = () => {
+    if (!quizSession || quizSession.selected === null || quizSession.answered) return;
+    const q = quizSession.questions[quizSession.index];
+    const { nextState, isCorrect, newlyUnlockedModes } = applyShotResult(
+      player,
+      q,
+      quizSession.selected,
+      QUESTIONS
+    );
+    setPlayer(nextState);
+    if (newlyUnlockedModes.length > 0) {
+      setNewlyUnlockedMode(newlyUnlockedModes[0]);
+    }
+    setQuizSession((prev) =>
+      prev
+        ? {
+            ...prev,
+            answered: true,
+            us: isCorrect ? prev.us + 1 : prev.us,
+            them: isCorrect ? prev.them : prev.them + 1,
+          }
+        : null
+    );
+    playTone(isCorrect ? 'goal' : 'miss', nextState.sound);
+  };
+
+  const handleQuizNext = () => {
+    if (!quizSession) return;
+    if (quizSession.index + 1 < quizSession.questions.length) {
+      setQuizSession({
+        ...quizSession,
+        index: quizSession.index + 1,
         selected: null,
         answered: false,
         stepIdx: 0,
         twinDone: false,
       });
-      window.scrollTo({ top: 0, behavior: 'smooth' });
     } else {
-      finishMatch(match, player);
+      const updated = applyMatchCompletionBadges(
+        player,
+        quizSession.questions.length,
+        quizSession.us,
+        quizSession.them
+      );
+      if (updated !== player) setPlayer(updated);
+      setQuizSession(null);
     }
   };
 
-  const handleExitMatch = () => {
-    setMatch(null);
-    setView('home');
-  };
-
-  const handleStepCorrect = () => {
-    playTone('step', player.sound);
-  };
-
-  const handleTwinSolved = (isComeback: boolean) => {
-    const nextState = applyTwinDrillSuccess(player, isComeback, QUESTIONS);
-    setPlayer(nextState);
-    playTone('goal', nextState.sound);
-    flashBanner(isComeback ? 'COMEBACK GOAL!' : 'BONUS GOAL!');
-  };
-
-  const handleToggleSound = () => {
-    setPlayer((prev) => ({ ...prev, sound: !prev.sound }));
-  };
-
-  const handleSaveProfile = (name: string, num: number) => {
-    setPlayer((prev) => ({ ...prev, name, num }));
-  };
-
-  const handleConfirmReset = () => {
-    setPlayer(createDefaultState());
-    setResetOpen(false);
-  };
-
-  const navigate = (nextView: AppView) => {
-    if (nextView !== 'play') setMatch(null);
-    if (bannerTimerRef.current) window.clearTimeout(bannerTimerRef.current);
-    setGoalBanner(null);
-    setView(nextView);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-  };
-
-  const navItems: { id: AppView; label: string; count?: number }[] = [
-    { id: 'home', label: 'Locker Room' },
-    { id: 'drills', label: 'Skill Drills' },
-    { id: 'vault', label: 'VAR Film Room', count: player.missedIds.length },
-    { id: 'camp', label: 'Playbook' },
-  ];
+  const overlayActive = trainingTab !== null || quizSession !== null || profileOpen || resetOpen;
+  const readiness = computeHonorRollReadiness(player, QUESTIONS);
+  const accuracyPct = getAccuracyPercent(player.goals, player.attempts);
+  const modeStatuses = getModeUnlockStatuses(player, QUESTIONS);
 
   return (
-    <div className="min-h-screen bg-[#0B1218] text-slate-100">
-      {/* Non-blocking Goal Celebration Banner */}
-      {goalBanner && (
+    <div className="min-h-screen bg-[#081018] text-slate-100">
+      <BrawlBallArena
+        playerName={player.name}
+        playerNum={player.num}
+        playerXp={player.xp}
+        accuracyPct={accuracyPct}
+        projectedHonorRoll={readiness.projectedScore}
+        syllabus={syllabus}
+        modeStatuses={modeStatuses}
+        newlyUnlockedMode={newlyUnlockedMode}
+        missedIds={player.missedIds}
+        solvedIds={player.solvedIds}
+        soundEnabled={player.sound}
+        autostart={autostart}
+        trainingOpen={overlayActive}
+        onToggleSound={handleToggleSound}
+        onOpenTraining={(tab = 'syllabus') => setTrainingTab(tab)}
+        onStartTierDrill={handleStartTierDrill}
+        onDismissUnlockBanner={() => setNewlyUnlockedMode(null)}
+        onAmcAttempt={handleAmcAttempt}
+        onAmcStepCorrect={handleAmcStepCorrect}
+        onAmcTwinSolved={handleAmcTwinSolved}
+        onMatchGoalBonus={handleMatchGoalBonus}
+      />
+
+      {trainingTab !== null && !quizSession && (
+        <TrainingDrawer
+          player={player}
+          syllabus={syllabus}
+          modeStatuses={modeStatuses}
+          initialTab={trainingTab}
+          onClose={() => setTrainingTab(null)}
+          onStartQuizMatch={startQuizDrill}
+          onStartSyllabusUnit={startSyllabusUnitDrill}
+          onOpenProfile={() => setProfileOpen(true)}
+          onRequestReset={() => setResetOpen(true)}
+        />
+      )}
+
+      {/* Standalone AMC 8 Drill / 25-Q Mock / VAR Replay View */}
+      {quizSession && (
         <div
-          aria-live="polite"
-          className="pointer-events-none fixed right-4 top-20 z-50 sm:right-6"
+          className="fixed inset-0 z-50 overflow-y-auto bg-[#0B1218] px-4 py-6 sm:px-6"
+          role="dialog"
+          aria-modal="true"
+          aria-label="AMC 8 Drill Arena"
         >
-          <div className="animate-goal-pop rounded-xl border border-amber-400/50 bg-[#0B1218]/95 px-5 py-2.5 font-display text-2xl font-bold tracking-wider text-amber-300 shadow-2xl">
-            {goalBanner}
+          <div className="mx-auto max-w-6xl">
+            <MatchArenaView
+              match={quizSession}
+              playerName={player.name}
+              soundEnabled={player.sound}
+              onSelectOption={handleQuizSelect}
+              onSubmitAnswer={handleQuizSubmit}
+              onNextQuestion={handleQuizNext}
+              onExitMatch={() => setQuizSession(null)}
+              onToggleSound={handleToggleSound}
+              onStepCorrect={handleAmcStepCorrect}
+              onTwinSolved={(isComeback) => {
+                setPlayer((prev) => applyTwinDrillSuccess(prev, isComeback, QUESTIONS));
+                playTone('goal', player.sound);
+              }}
+            />
           </div>
         </div>
       )}
-
-      {/* Strict 3-Zone Top Navigation Bar */}
-      <header className="sticky top-0 z-40 border-b border-white/10 bg-[#0B1218]/95 backdrop-blur">
-        <div className="mx-auto flex max-w-6xl items-center justify-between gap-6 px-4 py-2.5 sm:gap-8 sm:px-6 sm:py-3.5">
-          {/* Zone 1: Single-line Brand Wordmark */}
-          <button
-            type="button"
-            onClick={() => navigate('home')}
-            className="font-display text-2xl font-bold tracking-tight text-white transition-colors hover:text-emerald-300 whitespace-nowrap shrink-0"
-          >
-            STRIKER AMC 8
-          </button>
-
-          {/* Zone 2: 4 Clean Single-Line Navigation Links */}
-          <nav aria-label="Primary navigation" className="hidden items-center gap-7 md:flex">
-            {navItems.map((item) => {
-              const active = view === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => navigate(item.id)}
-                  className={`relative py-1 text-sm font-medium transition-colors whitespace-nowrap shrink-0 ${
-                    active ? 'text-white' : 'text-slate-400 hover:text-slate-100'
-                  }`}
-                >
-                  <span>{item.label}</span>
-                  {item.count !== undefined && item.count > 0 && (
-                    <span className="ml-1.5 font-mono text-xs font-semibold text-amber-400 tabular-nums">
-                      ({item.count})
-                    </span>
-                  )}
-                  {active && (
-                    <span
-                      className="absolute inset-x-0 -bottom-[15px] h-0.5 bg-emerald-400"
-                      aria-hidden="true"
-                    />
-                  )}
-                </button>
-              );
-            })}
-          </nav>
-
-          {/* Zone 3: 1 Primary CTA */}
-          <button
-            type="button"
-            onClick={() => startMatch('league')}
-            className="inline-flex h-10 items-center rounded-lg bg-emerald-500 px-4 text-xs font-semibold text-slate-950 transition-colors hover:bg-emerald-400 whitespace-nowrap shrink-0"
-          >
-            Kick Off Match
-          </button>
-        </div>
-
-        {/* Compact Mobile Navigation Row (stays well under 15% mobile height cap) */}
-        <nav
-          aria-label="Mobile navigation"
-          className="flex items-center justify-between border-t border-white/5 px-4 py-2 md:hidden"
-        >
-          {navItems.map((item) => {
-            const active = view === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => navigate(item.id)}
-                className={`text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                  active ? 'text-emerald-400' : 'text-slate-400'
-                }`}
-              >
-                {item.label}
-                {item.count !== undefined && item.count > 0 ? ` (${item.count})` : ''}
-              </button>
-            );
-          })}
-        </nav>
-      </header>
-
-      {/* Main Content Container */}
-      <main className="mx-auto max-w-6xl px-4 py-7 sm:px-6 lg:py-9">
-        {view === 'home' && (
-          <LockerRoomView
-            player={player}
-            onStartMatch={(mode) => startMatch(mode)}
-            onOpenVault={() => navigate('vault')}
-            onOpenProfile={() => setProfileOpen(true)}
-            onRequestReset={() => setResetOpen(true)}
-            onToggleSound={handleToggleSound}
-          />
-        )}
-
-        {view === 'play' && match && (
-          <MatchArenaView
-            match={match}
-            playerName={player.name}
-            soundEnabled={player.sound}
-            onSelectOption={handleSelectOption}
-            onSubmitAnswer={handleSubmitAnswer}
-            onNextQuestion={handleNextQuestion}
-            onExitMatch={handleExitMatch}
-            onToggleSound={handleToggleSound}
-            onStepCorrect={handleStepCorrect}
-            onTwinSolved={handleTwinSolved}
-          />
-        )}
-
-        {view === 'summary' && summary && (
-          <MatchSummaryView
-            summary={summary}
-            onPlayAgain={(mode) => startMatch(mode)}
-            onOpenVault={() => navigate('vault')}
-            onBackHome={() => navigate('home')}
-          />
-        )}
-
-        {view === 'drills' && (
-          <DrillsView
-            player={player}
-            onSelectQuestion={(id) => startMatch('single', id)}
-          />
-        )}
-
-        {view === 'vault' && (
-          <VaultView
-            player={player}
-            onStartMatch={(mode) => startMatch(mode)}
-            onSelectQuestion={(id) => startMatch('single', id)}
-          />
-        )}
-
-        {view === 'camp' && <PlaybookView />}
-      </main>
 
       <ProfileModal
         open={profileOpen}
         initialName={player.name}
         initialNum={player.num}
         onClose={() => setProfileOpen(false)}
-        onSave={handleSaveProfile}
+        onSave={(name, num) => setPlayer((prev) => ({ ...prev, name, num }))}
       />
 
       <ResetConfirmModal
         open={resetOpen}
         onCancel={() => setResetOpen(false)}
-        onConfirm={handleConfirmReset}
+        onConfirm={() => {
+          setPlayer(createDefaultState());
+          setNewlyUnlockedMode(null);
+          setResetOpen(false);
+        }}
       />
     </div>
   );

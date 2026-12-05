@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { DIFFICULTY_LABELS } from '../data/questions';
 import { MatchSession, formatTimer, getXpForDifficulty } from '../utils/gameEngine';
+import { CoachMasterclassPanel } from './CoachMasterclassPanel';
 import { QuestionDiagram } from './QuestionDiagram';
 import { TacticalScratchpad } from './TacticalScratchpad';
 
@@ -46,12 +47,6 @@ export function MatchArenaView({
   const q = match.questions[match.index];
   const [showHint, setShowHint] = useState(false);
 
-  // Interactive VAR coaching state per question
-  const [unlockedStepCount, setUnlockedStepCount] = useState(1);
-  const [completedSteps, setCompletedSteps] = useState<Record<number, boolean>>({});
-  const [wrongMiniChoices, setWrongMiniChoices] = useState<Record<string, boolean>>({});
-  const [skippedToFull, setSkippedToFull] = useState(false);
-
   // Twin drill state per question
   const [showTwin, setShowTwin] = useState(false);
   const [twinSolved, setTwinSolved] = useState(false);
@@ -60,10 +55,6 @@ export function MatchArenaView({
   // Reset per-question local interactive UI whenever question index changes
   useEffect(() => {
     setShowHint(false);
-    setUnlockedStepCount(1);
-    setCompletedSteps({});
-    setWrongMiniChoices({});
-    setSkippedToFull(false);
     setShowTwin(false);
     setTwinSolved(false);
     setTwinWrongChoices({});
@@ -79,27 +70,6 @@ export function MatchArenaView({
       ? Math.round((match.index / (match.questions.length - 1)) * 90)
       : 45;
 
-  const handleMiniChoice = (stepIndex: number, choiceIndex: number) => {
-    if (completedSteps[stepIndex]) return;
-    const step = q.steps[stepIndex];
-    if (choiceIndex === step.correct) {
-      setCompletedSteps((prev) => ({ ...prev, [stepIndex]: true }));
-      onStepCorrect();
-      if (stepIndex + 1 < q.steps.length) {
-        setUnlockedStepCount((prev) => Math.max(prev, stepIndex + 2));
-      } else {
-        setShowTwin(true);
-      }
-    } else {
-      setWrongMiniChoices((prev) => ({ ...prev, [`${stepIndex}-${choiceIndex}`]: true }));
-    }
-  };
-
-  const handleSkipSteps = () => {
-    setSkippedToFull(true);
-    setShowTwin(true);
-  };
-
   const handleTwinChoice = (choiceIndex: number, isComeback: boolean) => {
     if (twinSolved) return;
     if (choiceIndex === q.twin.answer) {
@@ -109,8 +79,6 @@ export function MatchArenaView({
       setTwinWrongChoices((prev) => ({ ...prev, [choiceIndex]: true }));
     }
   };
-
-  const allStepsFinished = Object.keys(completedSteps).length >= q.steps.length;
 
   return (
     <div className="space-y-5" data-testid="match-arena">
@@ -343,141 +311,29 @@ export function MatchArenaView({
             </div>
           )}
 
-          {/* COACH'S VAR TUTOR (ON WRONG ANSWER) */}
+          {/* COACH'S MASTERCLASS BIG EXPLANATION (ON WRONG ANSWER) */}
           {isWrong && (
-            <div
-              className="mt-6 rounded-xl border border-amber-400/40 bg-[#0E1821] p-5"
-              data-testid="var-tutor-panel"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h2 className="font-display text-2xl font-bold text-amber-300">
-                    Coach&apos;s VAR Review
-                  </h2>
-                  <p className="text-xs text-slate-400">
-                    Saved to your VAR Film Room · Master the play in 3 quick checks
-                  </p>
-                </div>
-              </div>
+            <div data-testid="var-tutor-panel">
+              <CoachMasterclassPanel
+                question={q}
+                selectedIndex={match.selected ?? 0}
+                twinPrompt="Rebound Shot — Apply What You Just Learned (+20 XP)"
+                twinSolved={twinSolved}
+                onStepCorrect={onStepCorrect}
+                onTwinSolved={() => {
+                  setTwinSolved(true);
+                  onTwinSolved(true);
+                }}
+              />
 
-              {/* Choice-Specific Diagnosis */}
-              <div className="mt-4 rounded-lg border border-rose-400/30 bg-rose-500/10 p-3.5 text-sm leading-relaxed text-rose-100">
-                <strong className="font-semibold text-rose-200">
-                  Why ({OPTION_LETTERS[match.selected ?? 0]}) {q.options[match.selected ?? 0]} missed:
-                </strong>{' '}
-                {q.wrongFeedback[match.selected ?? 0] ??
-                  'Let us break down the exact game plan step by step.'}
-              </div>
-
-              {/* Interactive Socratic Steps OR Full Solution */}
-              <div className="mt-4 space-y-3">
-                {skippedToFull ? (
-                  <div className="rounded-lg border border-emerald-400/30 bg-emerald-500/10 p-4">
-                    <p className="text-sm font-semibold text-emerald-300">
-                      Full Solution — Correct Answer: ({OPTION_LETTERS[q.answer]}) {q.options[q.answer]}
-                    </p>
-                    <p className="mt-1.5 text-sm leading-relaxed text-slate-200">
-                      {q.fullExplanation}
-                    </p>
-                  </div>
-                ) : (
-                  <>
-                    {q.steps.slice(0, unlockedStepCount).map((step, sIdx) => {
-                      const stepDone = Boolean(completedSteps[sIdx]);
-                      return (
-                        <div
-                          key={sIdx}
-                          className={`rounded-lg border p-4 ${
-                            stepDone
-                              ? 'border-emerald-400/35 bg-emerald-500/[0.07]'
-                              : 'border-white/10 bg-[#121C25]'
-                          }`}
-                        >
-                          <p className="whitespace-pre-line text-sm font-medium leading-relaxed text-slate-100">
-                            {step.prompt}
-                          </p>
-                          <div className="mt-3 flex flex-wrap gap-2">
-                            {step.choices.map((ch, cIdx) => {
-                              const isWrongMini = Boolean(wrongMiniChoices[`${sIdx}-${cIdx}`]);
-                              const isRightMini = stepDone && cIdx === step.correct;
-                              return (
-                                <button
-                                  key={cIdx}
-                                  type="button"
-                                  disabled={stepDone || isWrongMini}
-                                  onClick={() => handleMiniChoice(sIdx, cIdx)}
-                                  className={`rounded-lg border px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
-                                    isRightMini
-                                      ? 'border-emerald-400 bg-emerald-500 text-slate-950 opacity-100'
-                                      : isWrongMini
-                                        ? 'border-rose-400/50 bg-rose-500/20 text-rose-200 line-through opacity-75'
-                                        : 'border-white/15 bg-[#172430] text-slate-100 hover:border-amber-400/60'
-                                  }`}
-                                >
-                                  {ch}
-                                </button>
-                              );
-                            })}
-                          </div>
-                          {stepDone && (
-                            <p className="mt-2.5 text-xs font-medium text-emerald-300">
-                              Correct — {step.explain}
-                            </p>
-                          )}
-                          {!stepDone &&
-                            step.choices.some((_, cIdx) => wrongMiniChoices[`${sIdx}-${cIdx}`]) && (
-                              <p className="mt-2.5 text-xs font-medium text-rose-300">
-                                Not quite — try one of the remaining options.
-                              </p>
-                            )}
-                        </div>
-                      );
-                    })}
-
-                    {allStepsFinished && (
-                      <div className="rounded-lg border border-emerald-400/35 bg-emerald-500/10 p-4">
-                        <p className="text-sm font-semibold text-emerald-300">
-                          Playbook Mastered — Answer: ({OPTION_LETTERS[q.answer]}) {q.options[q.answer]}
-                        </p>
-                        <p className="mt-1.5 text-sm leading-relaxed text-slate-200">
-                          {q.fullExplanation}
-                        </p>
-                      </div>
-                    )}
-                  </>
-                )}
-              </div>
-
-              {/* Rebound Shot (Soccer Twin Drill) */}
-              {showTwin && (
-                <TwinDrillBlock
-                  qTwin={q.twin}
-                  isComeback={true}
-                  twinSolved={twinSolved}
-                  twinWrongChoices={twinWrongChoices}
-                  onAnswer={handleTwinChoice}
-                />
-              )}
-
-              {/* VAR Footer Actions */}
-              <div className="mt-5 flex flex-wrap items-center gap-3 border-t border-white/10 pt-4">
-                {!skippedToFull && !allStepsFinished && (
-                  <button
-                    type="button"
-                    onClick={handleSkipSteps}
-                    className="inline-flex h-10 items-center rounded-lg border border-white/15 bg-[#172430] px-4 text-xs font-semibold text-slate-200 transition-colors hover:border-white/30 hover:text-white whitespace-nowrap"
-                  >
-                    Skip to Full Solution
-                  </button>
-                )}
-
+              <div className="mt-4 flex flex-wrap items-center justify-end gap-3">
                 <button
                   type="button"
                   onClick={onNextQuestion}
-                  className="inline-flex h-10 items-center gap-2 rounded-lg bg-emerald-500 px-5 text-xs font-semibold text-slate-950 transition-colors hover:bg-emerald-400 whitespace-nowrap"
+                  className="inline-flex h-11 items-center gap-2 rounded-xl bg-emerald-500 px-6 text-sm font-semibold text-slate-950 transition-colors hover:bg-emerald-400 whitespace-nowrap"
                 >
                   <span>{isLastQuestion ? 'Final Whistle' : 'Next Possession'}</span>
-                  <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                  <ArrowRight className="h-4 w-4" aria-hidden="true" />
                 </button>
               </div>
             </div>
